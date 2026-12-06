@@ -44,7 +44,10 @@ export default async function handler(req, res) {
       skipNearby: params.nearby === "0" || params.nearby === "false",
       debug: params.debug === "1" || params.debug === "true"
     });
-    return sendJson(req, res, 200, result, 60 * 60 * 6);
+    // 실거래/경매를 제대로 못 채운 응답은 오래 캐시하지 않는다(일시 장애가 6시간 굳지 않도록).
+    const solid =
+      result?.item && (result.item.trades?.length > 0 || result.item.nearby || result.meta?.courtError === null);
+    return sendJson(req, res, 200, result, solid ? 60 * 60 * 6 : 60);
   } catch (err) {
     return sendJson(req, res, 500, {
       ok: false,
