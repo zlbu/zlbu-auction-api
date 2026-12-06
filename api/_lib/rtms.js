@@ -113,7 +113,8 @@ export async function fetchMonth(lawdCd, ym, { endpoint = "dev" } = {}) {
     result = { ok: false, code: "NETWORK", items: [], message: String(err && err.message ? err.message : err) };
   }
 
-  memo.set(memoKey, { at: Date.now(), value: result });
+  // 성공 응답만 캐시한다. 실패를 캐시하면 워크 인스턴스가 30분간 빈 값을 돌려준다.
+  if (result.ok) memo.set(memoKey, { at: Date.now(), value: result });
   return result;
 }
 
@@ -127,11 +128,12 @@ export async function fetchTrades(lawdCds, months, concurrency = 4) {
   for (const lawdCd of lawdCds) {
     for (const ym of months) jobs.push({ lawdCd, ym });
   }
-  const run = async ({ lawdCd, ym }) => {
+  const run = async ({ lawdCd, ym }, index) => {
+    if (index) await new Promise((res) => setTimeout(res, Math.min(index * 80, 1200)));
     let r = await fetchMonth(lawdCd, ym);
     // 일시 실패(네트워크·서버 응답 깨짐)는 한 번만 다시 시도한다.
     if (!r.ok && ["NETWORK", "XML_RESPONSE", "API_ERROR"].includes(r.code)) {
-      await new Promise((res) => setTimeout(res, 400));
+      await new Promise((res) => setTimeout(res, 600));
       memo.delete(`dev:${lawdCd}:${ym}`);
       r = await fetchMonth(lawdCd, ym);
     }

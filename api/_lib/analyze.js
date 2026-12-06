@@ -137,6 +137,7 @@ export async function analyze(input) {
   let nearby = null;
   let nearbyVolume = null;
   let tradeErrors = [];
+  let tradeRequested = 0;
 
   if (region) {
     const months12 = recentMonths(12);
@@ -151,6 +152,7 @@ export async function analyze(input) {
     ]);
 
     tradeErrors = subjectRes.errors || [];
+    tradeRequested = subjectRes.requested || 0;
 
     const umdNm = (address.match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
     const jibun = (address.match(/(\d+-\d+)(?=\s|$)/) || address.match(/(?<=\s)(\d+)(?=\s|$)/) || [])[1] || "";
@@ -280,6 +282,7 @@ export async function analyze(input) {
       regionName: region ? `${region.sido} ${region.name}` : null,
       tradeScope,
       tradeErrors,
+      tradeRequested: tradeRequested,
       courtError,
       courtLink: COURT_DEEP_LINK,
       warnings,
