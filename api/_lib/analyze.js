@@ -267,7 +267,7 @@ export async function analyze(input) {
       ...(courtInfo?.claimAmount
         ? [`청구금액 ${formatWon(wonToManwon(courtInfo.claimAmount))} (법원 자료)`]
         : []),
-      ...rights.map((r) => `법원 이해관계인 목록에 ${r}이 있습니다.`),
+      ...rights.map((r) => `법원 이해관계인 목록에 '${r.replace(/\s*있음$/, "")}'이(가) 있습니다.`),
       courtInfo ? "등기상 특이사항은 인터넷등기소(IROS) 등기사항전부증명서에서 확인하세요." : ""
     ].filter(Boolean),
     updatedAt: todaySeoul()
