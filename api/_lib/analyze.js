@@ -124,7 +124,8 @@ export async function analyze(input) {
 
   const address = input.address || courtInfo?.address || courtInfo?.road || "";
   const aptName = input.aptName || courtInfo?.buildingName || "";
-  const area = Number(String(input.area || "").replace(/[^0-9.]/g, "")) || null;
+  let area = Number(String(input.area || "").replace(/[^0-9.]/g, "")) || null;
+  let areaSource = area ? "입력" : "";
 
   const region = address ? findRegion(address) : null;
   if (address && !region) warnings.push("주소에서 시군구를 확인하지 못해 실거래가를 조회하지 못했습니다.");
@@ -162,6 +163,21 @@ export async function analyze(input) {
       floor: it.floor || null,
       apt: it.aptNm || ""
     }));
+
+    // 전용면적을 모를 때는 같은 단지 실제 거래의 대표 면적을 기준으로 삼는다.
+    if (!area && subject.matched.length) {
+      const counts = new Map();
+      for (const it of subject.matched) {
+        if (!it.area) continue;
+        const key = Math.round(it.area * 100) / 100;
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (best) {
+        area = best[0];
+        areaSource = "실거래 기준";
+      }
+    }
 
     const cutoffKey = months12[months12.length - 1];
     volume12m = subject.matched.filter((it) => {
@@ -222,7 +238,7 @@ export async function analyze(input) {
       road: courtInfo?.road || "",
       lot: courtInfo?.address || address || "",
       building: courtInfo?.building || "",
-      area: area ? formatArea(area) : courtInfo?.listType || ""
+      area: area ? `${formatArea(area)}${areaSource === "실거래 기준" ? " (실거래 기준)" : ""}` : courtInfo?.listType || ""
     },
     rights: {
       base: rights.length ? rights.join(", ") : "",
