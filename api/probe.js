@@ -1,0 +1,52 @@
+/* 즐부 물건분석 API — GET /api/probe : 외부 연동 상태 진단 (공공데이터 · 대법원) */
+
+import { handlePreflight, sendJson } from "./_lib/http.js";
+import { fetchMonth, serviceKey } from "./_lib/rtms.js";
+import { searchCase } from "./_lib/court.js";
+import { todaySeoul, recentMonths } from "./_lib/format.js";
+
+export default async function handler(req, res) {
+  if (handlePreflight(req, res)) return;
+
+  const caseNo = String(req.query?.caseNo || "2025타경6271");
+  const court = String(req.query?.court || "부산지법 동부지원");
+  const lawdCd = String(req.query?.lawdCd || "26350"); // 부산 해운대구
+  const ym = String(req.query?.ym || recentMonths(2)[1]);
+
+  const report = {
+    ok: true,
+    at: new Date().toISOString(),
+    todaySeoul: todaySeoul(),
+    region: process.env.VERCEL_REGION || process.env.AWS_REGION || "unknown",
+    key: serviceKey() ? `set(${serviceKey().length} chars)` : "missing",
+    dataGoKr: null,
+    court: null
+  };
+
+  if (serviceKey()) {
+    const r = await fetchMonth(lawdCd, ym, { endpoint: "dev" });
+    report.dataGoKr = {
+      ok: r.ok,
+      code: r.code,
+      message: r.message || "",
+      count: (r.items || []).length,
+      sample: (r.items || [])[0] || null
+    };
+    if (!r.ok) {
+      const classic = await fetchMonth(lawdCd, ym, { endpoint: "classic" });
+      report.dataGoKr.classic = { ok: classic.ok, code: classic.code, message: classic.message || "", count: (classic.items || []).length };
+    }
+  }
+
+  const c = await searchCase({ courtName: court, caseNo });
+  report.court = c.ok
+    ? {
+        ok: true,
+        topKeys: Object.keys(c.raw || {}).slice(0, 20),
+        preview: JSON.stringify(c.raw).slice(0, 1200)
+      }
+    : { ok: false, code: c.code, message: c.message || "", attempts: (c.attempts || []).slice(0, 3) };
+
+  report.ok = Boolean(report.dataGoKr?.ok || report.court?.ok);
+  return sendJson(req, res, 200, report, 0);
+}

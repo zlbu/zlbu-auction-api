@@ -1,0 +1,153 @@
+/* 즐부 물건분석 API — 대법원 법원경매정보(courtauction.go.kr) 사건 조회 클라이언트 */
+
+import { fetchText } from "./http.js";
+
+const SEARCH_URL = "https://www.courtauction.go.kr/pgj/pgj15A/selectAuctnCsSrchRslt.on";
+const HEADERS = {
+  "Content-Type": "application/json;charset=UTF-8",
+  Accept: "application/json, text/javascript, */*; q=0.01",
+  "X-Requested-With": "XMLHttpRequest",
+  Referer: "https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml",
+  Origin: "https://www.courtauction.go.kr",
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8"
+};
+
+export const COURT_DEEP_LINK =
+  "https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml";
+
+/**
+ * 사건번호로 경매사건을 조회한다.
+ * @param {{courtName:string, caseNo:string}} params courtName 은 법원명(예: "부산지법 동부지원")
+ */
+export async function searchCase({ courtName, caseNo }) {
+  const payloads = [
+    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtName, csNo: caseNo } }),
+    JSON.stringify({ dataMap: { cortOfcCd: courtName, csNo: caseNo } }),
+    JSON.stringify({ cortOfcCd: courtName, csNo: caseNo })
+  ];
+
+  const attempts = [];
+  for (const body of payloads) {
+    let res;
+    try {
+      res = await fetchText(SEARCH_URL, { method: "POST", headers: HEADERS, body }, 15000);
+    } catch (err) {
+      attempts.push({ body, error: String(err && err.message ? err.message : err) });
+      continue;
+    }
+    let json = null;
+    try {
+      json = JSON.parse(res.text);
+    } catch {
+      json = null;
+    }
+
+    if (!json) {
+      attempts.push({ body, status: res.status, note: "non-json", text: res.text.slice(0, 200) });
+      continue;
+    }
+    if (json?.data?.ipcheck === false || String(json?.message || "").includes("차단")) {
+      return {
+        ok: false,
+        code: "IP_BLOCKED",
+        message: json.message || "대법원 서버가 이 서버의 IP를 차단했습니다.",
+        attempts
+      };
+    }
+    if (json?.status && json.status !== 200) {
+      attempts.push({ body, status: json.status, message: json.message });
+      continue;
+    }
+    return { ok: true, code: "OK", raw: json };
+  }
+
+  return { ok: false, code: "NO_RESPONSE", message: "대법원 조회 응답을 해석하지 못했습니다.", attempts };
+}
+
+/** 객체를 평평한 key→value 표로 만든다. (배열은 index 포함) */
+export function flatten(value, prefix = "", out = {}) {
+  if (value === null || typeof value !== "object") {
+    if (prefix) out[prefix] = value;
+    return out;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => flatten(v, prefix ? `${prefix}[${i}]` : `[${i}]`, out));
+    return out;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    flatten(v, prefix ? `${prefix}.${k}` : k, out);
+  }
+  return out;
+}
+
+/** 후보 정규식에 처음 걸리는 값을 찾는다. */
+function pick(flat, patterns, { numeric = false } = {}) {
+  const keys = Object.keys(flat);
+  for (const pattern of patterns) {
+    for (const key of keys) {
+      if (pattern.test(key)) {
+        const value = flat[key];
+        if (value === null || value === undefined) continue;
+        if (typeof value === "object") continue;
+        const str = String(value).trim();
+        if (!str) continue;
+        if (numeric && !/[0-9]/.test(str)) continue;
+        return { key, value: str };
+      }
+    }
+  }
+  return null;
+}
+
+const FIELD_PATTERNS = {
+  court: [/cortOfcNm$/i, /cortOfcNm\./i, /(^|\.)cortNm$/i, /courtNm/i, /법원/],
+  csNo: [/(^|\.)csNo$/i, /사건번호/],
+  caseName: [/(^|\.)csNm$/i, /saGeonNm/i, /사건명/],
+  status: [/(^|\.)csStatNm$/i, /auctnStatNm/i, /dspslStatNm/i, /progStatNm/i, /상태/],
+  address: [/(^|\.)rletAdrs$/i, /(^|\.)adrs$/i, /bldAdrs/i, /pstAdrs/i, /소재지/],
+  roadAddress: [/(^|\.)roadNmAdrs$/i, /dlvrAdrs/i, /도로명/],
+  appraisal: [/apalAmt/i, /aeevlAmt/i, /gamsjeongAmt/i, /감정가/],
+  minPrice: [/lowstBidAmt/i, /chdrAmt/i, /dspslMinAmt/i, /minBidAmt/i, /최저/],
+  saleDate: [/dspslDxdyYmd/i, /dspslDxdy/i, /maemgiil/i, /매각기일/],
+  area: [/(^|\.)rprsAr$/i, /(^|\.)area$/i, /excluAr/i, /면적/],
+  useName: [/(^|\.)gdsUseNm$/i, /rletDvsNm/i, /useNm/i, /용도/],
+  buildNo: [/(^|\.)bldDno$/i, /(^|\.)bldNm$/i, /(^|\.)gdsDno$/i],
+  deposit: [/jntrsDpstAmt/i, /dpstAmt/i, /보증금/],
+  baseRight: [/malsoGijun/i, /mlsoAmt/i, /최선순위/],
+  registryNote: [/deunggi/i, /registry/i, /특이/]
+};
+
+/**
+ * 응답에서 사건 정보를 최대한 뽑아낸다.
+ * 응답 구조가 개편될 수 있으므로 '값이 있는 첫 후보'를 쓰고, 원본 키 목록도 함께 남긴다.
+ */
+export function extractCaseInfo(raw) {
+  const flat = flatten(raw);
+  const get = (name, opts) => {
+    const hit = pick(flat, FIELD_PATTERNS[name] || [], opts);
+    return hit ? hit.value : "";
+  };
+
+  const appraisal = get("appraisal", { numeric: true });
+  const minPrice = get("minPrice", { numeric: true });
+
+  const info = {
+    court: get("court"),
+    caseNo: get("csNo"),
+    caseName: get("caseName"),
+    status: get("status"),
+    address: get("address"),
+    roadAddress: get("roadAddress"),
+    appraisal,
+    minPrice,
+    saleDate: get("saleDate", { numeric: true }),
+    area: get("area", { numeric: true }),
+    useName: get("useName"),
+    buildNo: get("buildNo"),
+    deposit: get("deposit", { numeric: true })
+  };
+
+  return { info, flatKeys: Object.keys(flat).slice(0, 400) };
+}

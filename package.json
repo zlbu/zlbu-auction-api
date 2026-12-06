@@ -1,0 +1,10 @@
+{
+  "name": "zlbu-auction-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "즐부 물건분석 API — 대법원 경매정보 + 국토교통부 아파트 매매 실거래가 중계 서버",
+  "engines": {
+    "node": ">=20"
+  }
+}
