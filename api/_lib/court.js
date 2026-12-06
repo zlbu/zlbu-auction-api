@@ -1,6 +1,7 @@
 /* 즐부 물건분석 API — 대법원 법원경매정보(courtauction.go.kr) 사건 조회 클라이언트 */
 
 import { fetchText } from "./http.js";
+import COURTS from "./courts-data.js";
 
 const SEARCH_URL = "https://www.courtauction.go.kr/pgj/pgj15A/selectAuctnCsSrchRslt.on";
 const HEADERS = {
@@ -13,6 +14,36 @@ const HEADERS = {
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8"
 };
+
+/** 법원명(줄임말 포함) → 법원 사무소 코드(B000xxx). 예: "부산지법 동부지원" → "B000412" */
+export function resolveCourtCode(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return "";
+  if (/^B\d{6}$/i.test(raw)) return raw.toUpperCase();
+
+  const norm = (s) => String(s).replace(/\s+/g, "").replace(/지법/g, "지방법원");
+  const target = norm(raw);
+
+  let hit = COURTS.find((c) => norm(c.name) === target);
+  if (hit) return hit.code;
+
+  const m = target.match(/^(.+?)지방법원(.+)$/);
+  if (m) {
+    const [, base, rest] = m;
+    hit = COURTS.find((c) => norm(c.name) === base + rest);
+    if (hit) return hit.code;
+    hit = COURTS.find((c) => norm(c.name) === rest);
+    if (hit) return hit.code;
+  }
+
+  hit = COURTS.find((c) => norm(c.name).endsWith(target) || target.endsWith(norm(c.name)));
+  return hit ? hit.code : "";
+}
+
+export function courtNameOf(code) {
+  const hit = COURTS.find((c) => c.code === String(code).toUpperCase());
+  return hit ? hit.name : "";
+}
 
 export const COURT_DEEP_LINK =
   "https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml";
@@ -44,9 +75,10 @@ async function getSessionCookie() {
  * @param {{courtName:string, caseNo:string}} params courtName 은 법원명(예: "부산지법 동부지원")
  */
 export async function searchCase({ courtName, caseNo }) {
+  const courtCode = resolveCourtCode(courtName);
   const cookie = await getSessionCookie();
   const payloads = [
-    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtName, csNo: caseNo } })
+    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtCode || courtName, csNo: caseNo } })
   ];
 
   const attempts = [];
@@ -99,7 +131,7 @@ export async function searchCase({ courtName, caseNo }) {
       attempts.push({ status: json.status, message: json.message });
       continue;
     }
-    return { ok: true, code: "OK", raw: json };
+    return { ok: true, code: "OK", raw: json, courtCode };
   }
 
   return { ok: false, code: "NO_RESPONSE", message: "대법원 조회 응답을 해석하지 못했습니다.", attempts };
