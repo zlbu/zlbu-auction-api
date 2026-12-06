@@ -31,6 +31,11 @@ export function sendJson(req, res, status, body, cacheSeconds = 0) {
       "Cache-Control",
       `public, s-maxage=${cacheSeconds}, stale-while-revalidate=${cacheSeconds * 2}`
     );
+    // Vercel CDN 이 실제로 존중하는 헤더(같은 결과를 다른 방문자에게 재사용)
+    res.setHeader(
+      "Vercel-CDN-Cache-Control",
+      `s-maxage=${cacheSeconds}, stale-while-revalidate=${cacheSeconds * 2}`
+    );
   } else {
     res.setHeader("Cache-Control", "no-store");
   }
