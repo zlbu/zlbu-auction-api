@@ -17,24 +17,47 @@ const HEADERS = {
 export const COURT_DEEP_LINK =
   "https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml";
 
+/* 사건검색 API는 사건검색 페이지를 먼저 열었을 때 받는 세션 쿠키를 요구한다.
+   (쿠키 없이 바로 POST하면 500 오류가 난다) */
+let sessionCache = { cookie: "", at: 0 };
+const SESSION_TTL_MS = 1000 * 60 * 10;
+
+async function getSessionCookie() {
+  if (sessionCache.cookie && Date.now() - sessionCache.at < SESSION_TTL_MS) return sessionCache.cookie;
+  try {
+    const res = await fetchText(
+      COURT_DEEP_LINK,
+      { headers: { "User-Agent": HEADERS["User-Agent"], Accept: "text/html,application/xhtml+xml" } },
+      15000
+    );
+    const jar = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+    const cookie = jar.map((c) => c.split(";")[0]).join("; ");
+    if (cookie) sessionCache = { cookie, at: Date.now() };
+    return cookie;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * 사건번호로 경매사건을 조회한다.
  * @param {{courtName:string, caseNo:string}} params courtName 은 법원명(예: "부산지법 동부지원")
  */
 export async function searchCase({ courtName, caseNo }) {
+  const cookie = await getSessionCookie();
   const payloads = [
-    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtName, csNo: caseNo } }),
-    JSON.stringify({ dataMap: { cortOfcCd: courtName, csNo: caseNo } }),
-    JSON.stringify({ cortOfcCd: courtName, csNo: caseNo })
+    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtName, csNo: caseNo } })
   ];
 
   const attempts = [];
   for (const body of payloads) {
     let res;
+    const headers = { ...HEADERS };
+    if (cookie) headers.Cookie = cookie;
     try {
-      res = await fetchText(SEARCH_URL, { method: "POST", headers: HEADERS, body }, 15000);
+      res = await fetchText(SEARCH_URL, { method: "POST", headers, body }, 15000);
     } catch (err) {
-      attempts.push({ body, error: String(err && err.message ? err.message : err) });
+      attempts.push({ error: String(err && err.message ? err.message : err) });
       continue;
     }
     let json = null;
@@ -45,7 +68,7 @@ export async function searchCase({ courtName, caseNo }) {
     }
 
     if (!json) {
-      attempts.push({ body, status: res.status, note: "non-json", text: res.text.slice(0, 200) });
+      attempts.push({ status: res.status, note: "non-json", text: res.text.slice(0, 200) });
       continue;
     }
     if (json?.data?.ipcheck === false || String(json?.message || "").includes("차단")) {
@@ -56,8 +79,24 @@ export async function searchCase({ courtName, caseNo }) {
         attempts
       };
     }
+    if (json?.errors) {
+      return {
+        ok: false,
+        code: "COURT_ERROR",
+        message: json.errors.errorMessage || "대법원 조회 중 오류",
+        attempts
+      };
+    }
+    if (json?.status === 204) {
+      return {
+        ok: false,
+        code: "NOT_FOUND",
+        message: json.message || "조회되는 사건번호 정보가 없습니다.",
+        attempts
+      };
+    }
     if (json?.status && json.status !== 200) {
-      attempts.push({ body, status: json.status, message: json.message });
+      attempts.push({ status: json.status, message: json.message });
       continue;
     }
     return { ok: true, code: "OK", raw: json };
