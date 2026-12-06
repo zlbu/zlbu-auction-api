@@ -75,12 +75,15 @@ export function findRegion(address) {
 
   const pool = codes ? regions.filter((r) => codes.includes(r.code.slice(0, 2))) : regions;
 
-  for (const token of tokens) {
+  // 뒤에 오는 토큰이 더 구체적이다("성남시 분당구" → 분당구 먼저).
+  const ordered = tokens.slice().reverse();
+
+  for (const token of ordered) {
     const exact = pool.find((r) => tokenMatches(r, token));
     if (exact) return exact;
   }
   // "성남시" → "성남시 분당구" 같은 상위 시 이름으로도 한 번 더
-  for (const token of tokens) {
+  for (const token of ordered) {
     const base = token.replace(/\s/g, "");
     const loose = pool.find((r) => r.name.replace(/\s/g, "").startsWith(base));
     if (loose) return loose;
