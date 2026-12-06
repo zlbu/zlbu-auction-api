@@ -49,7 +49,7 @@ export const COURT_DEEP_LINK =
   "https://www.courtauction.go.kr/pgj/index.on?w2xPath=/pgj/ui/pgj100/PGJ159M00.xml";
 
 /* 사건검색 API는 사건검색 페이지를 먼저 열었을 때 받는 세션 쿠키를 요구한다.
-   (쿠키 없이 바로 POST하면 500 오류가 난다) */
+   (쿠키 없이 바로 POST하면 서버 오류가 난다) */
 let sessionCache = { cookie: "", at: 0 };
 const SESSION_TTL_MS = 1000 * 60 * 10;
 
@@ -72,153 +72,157 @@ async function getSessionCookie() {
 
 /**
  * 사건번호로 경매사건을 조회한다.
- * @param {{courtName:string, caseNo:string}} params courtName 은 법원명(예: "부산지법 동부지원")
+ * @param {{courtName:string, caseNo:string}} params courtName 은 법원명(예: "부산지법 동부지원") 또는 코드
  */
 export async function searchCase({ courtName, caseNo }) {
   const courtCode = resolveCourtCode(courtName);
+  if (!courtCode) {
+    return {
+      ok: false,
+      code: "COURT_NOT_FOUND",
+      message: `법원명을 확인하지 못했습니다: ${courtName || "(없음)"}`,
+      attempts: []
+    };
+  }
+
   const cookie = await getSessionCookie();
-  const payloads = [
-    JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtCode || courtName, csNo: caseNo } })
-  ];
+  const headers = { ...HEADERS };
+  if (cookie) headers.Cookie = cookie;
 
-  const attempts = [];
-  for (const body of payloads) {
-    let res;
-    const headers = { ...HEADERS };
-    if (cookie) headers.Cookie = cookie;
-    try {
-      res = await fetchText(SEARCH_URL, { method: "POST", headers, body }, 15000);
-    } catch (err) {
-      attempts.push({ error: String(err && err.message ? err.message : err) });
-      continue;
-    }
-    let json = null;
-    try {
-      json = JSON.parse(res.text);
-    } catch {
-      json = null;
-    }
-
-    if (!json) {
-      attempts.push({ status: res.status, note: "non-json", text: res.text.slice(0, 200) });
-      continue;
-    }
-    if (json?.data?.ipcheck === false || String(json?.message || "").includes("차단")) {
-      return {
-        ok: false,
-        code: "IP_BLOCKED",
-        message: json.message || "대법원 서버가 이 서버의 IP를 차단했습니다.",
-        attempts
-      };
-    }
-    if (json?.errors) {
-      return {
-        ok: false,
-        code: "COURT_ERROR",
-        message: json.errors.errorMessage || "대법원 조회 중 오류",
-        attempts
-      };
-    }
-    if (json?.status === 204) {
-      return {
-        ok: false,
-        code: "NOT_FOUND",
-        message: json.message || "조회되는 사건번호 정보가 없습니다.",
-        attempts
-      };
-    }
-    if (json?.status && json.status !== 200) {
-      attempts.push({ status: json.status, message: json.message });
-      continue;
-    }
-    return { ok: true, code: "OK", raw: json, courtCode };
+  let res;
+  try {
+    res = await fetchText(
+      SEARCH_URL,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtCode, csNo: caseNo } })
+      },
+      15000
+    );
+  } catch (err) {
+    return { ok: false, code: "NETWORK", message: String(err && err.message ? err.message : err), attempts: [] };
   }
 
-  return { ok: false, code: "NO_RESPONSE", message: "대법원 조회 응답을 해석하지 못했습니다.", attempts };
+  let json = null;
+  try {
+    json = JSON.parse(res.text);
+  } catch {
+    json = null;
+  }
+  if (!json) {
+    return { ok: false, code: "BAD_RESPONSE", message: "대법원 응답을 해석하지 못했습니다.", attempts: [{ status: res.status }] };
+  }
+  if (json?.data?.ipcheck === false || String(json?.message || "").includes("차단")) {
+    return {
+      ok: false,
+      code: "IP_BLOCKED",
+      message: json.message || "대법원 서버가 이 서버의 IP를 차단했습니다.",
+      attempts: []
+    };
+  }
+  if (json?.errors) {
+    return { ok: false, code: "COURT_ERROR", message: json.errors.errorMessage || "대법원 조회 오류", attempts: [] };
+  }
+  if (json?.status === 204) {
+    return { ok: false, code: "NOT_FOUND", message: json.message || "조회되는 사건번호 정보가 없습니다.", attempts: [] };
+  }
+  if (!json?.data?.dma_csBasInf) {
+    return { ok: false, code: "NOT_FOUND", message: json?.message || "사건 정보가 없습니다.", attempts: [] };
+  }
+
+  return { ok: true, code: "OK", raw: json, courtCode };
 }
 
-/** 객체를 평평한 key→value 표로 만든다. (배열은 index 포함) */
-export function flatten(value, prefix = "", out = {}) {
-  if (value === null || typeof value !== "object") {
-    if (prefix) out[prefix] = value;
-    return out;
-  }
-  if (Array.isArray(value)) {
-    value.forEach((v, i) => flatten(v, prefix ? `${prefix}[${i}]` : `[${i}]`, out));
-    return out;
-  }
-  for (const [k, v] of Object.entries(value)) {
-    flatten(v, prefix ? `${prefix}.${k}` : k, out);
-  }
-  return out;
-}
-
-/** 후보 정규식에 처음 걸리는 값을 찾는다. */
-function pick(flat, patterns, { numeric = false } = {}) {
-  const keys = Object.keys(flat);
-  for (const pattern of patterns) {
-    for (const key of keys) {
-      if (pattern.test(key)) {
-        const value = flat[key];
-        if (value === null || value === undefined) continue;
-        if (typeof value === "object") continue;
-        const str = String(value).trim();
-        if (!str) continue;
-        if (numeric && !/[0-9]/.test(str)) continue;
-        return { key, value: str };
-      }
-    }
-  }
-  return null;
-}
-
-const FIELD_PATTERNS = {
-  court: [/cortOfcNm$/i, /cortOfcNm\./i, /(^|\.)cortNm$/i, /courtNm/i, /법원/],
-  csNo: [/(^|\.)csNo$/i, /사건번호/],
-  caseName: [/(^|\.)csNm$/i, /saGeonNm/i, /사건명/],
-  status: [/(^|\.)csStatNm$/i, /auctnStatNm/i, /dspslStatNm/i, /progStatNm/i, /상태/],
-  address: [/(^|\.)rletAdrs$/i, /(^|\.)adrs$/i, /bldAdrs/i, /pstAdrs/i, /소재지/],
-  roadAddress: [/(^|\.)roadNmAdrs$/i, /dlvrAdrs/i, /도로명/],
-  appraisal: [/apalAmt/i, /aeevlAmt/i, /gamsjeongAmt/i, /감정가/],
-  minPrice: [/lowstBidAmt/i, /chdrAmt/i, /dspslMinAmt/i, /minBidAmt/i, /최저/],
-  saleDate: [/dspslDxdyYmd/i, /dspslDxdy/i, /maemgiil/i, /매각기일/],
-  area: [/(^|\.)rprsAr$/i, /(^|\.)area$/i, /excluAr/i, /면적/],
-  useName: [/(^|\.)gdsUseNm$/i, /rletDvsNm/i, /useNm/i, /용도/],
-  buildNo: [/(^|\.)bldDno$/i, /(^|\.)bldNm$/i, /(^|\.)gdsDno$/i],
-  deposit: [/jntrsDpstAmt/i, /dpstAmt/i, /보증금/],
-  baseRight: [/malsoGijun/i, /mlsoAmt/i, /최선순위/],
-  registryNote: [/deunggi/i, /registry/i, /특이/]
+/* 결과 코드 매핑 (법원경매정보 코드값) */
+const USAGE_CODES = {
+  "01": "아파트",
+  "02": "연립·다세대",
+  "03": "단독주택",
+  "04": "상가·업무용",
+  "05": "오피스텔",
+  "06": "토지",
+  "07": "공장",
+  "08": "기타"
+};
+const RESULT_CODES = {
+  "001": "매각",
+  "002": "유찰",
+  "003": "변경기일",
+  "004": "취소",
+  "005": "정지"
 };
 
-/**
- * 응답에서 사건 정보를 최대한 뽑아낸다.
- * 응답 구조가 개편될 수 있으므로 '값이 있는 첫 후보'를 쓰고, 원본 키 목록도 함께 남긴다.
- */
+function ymd(value) {
+  const s = String(value || "").replace(/[^0-9]/g, "");
+  if (s.length !== 8) return "";
+  return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+}
+
+function hhmm(value) {
+  const s = String(value || "").replace(/[^0-9]/g, "");
+  if (s.length < 4) return "";
+  return `${s.slice(0, 2)}:${s.slice(2, 4)}`;
+}
+
+/** 응답에서 리포트에 필요한 값을 뽑아낸다. */
 export function extractCaseInfo(raw) {
-  const flat = flatten(raw);
-  const get = (name, opts) => {
-    const hit = pick(flat, FIELD_PATTERNS[name] || [], opts);
-    return hit ? hit.value : "";
+  const data = raw?.data || {};
+  const base = data.dma_csBasInf || {};
+  const obj = (data.dlt_rletCsDspslObjctLst || [])[0] || {};
+  const gds = (data.dlt_dspslGdsDspslObjctLst || [])[0] || {};
+  const dxdys = data.dlt_rletCsGdsDtsDxdyInf || [];
+  const intrps = data.dlt_rletCsIntrpsLst || [];
+
+  const roadParts = [obj.rdnmSdNm, obj.rdnmSggNm, obj.rdnm, obj.rdnmBldNo].filter(Boolean);
+  const road = roadParts.join(" ") + (obj.rdnmRefcAddr ? ` ${obj.rdnmRefcAddr}` : "");
+  const building = [obj.bldNm, obj.bldDtlDts].filter(Boolean).join(" ");
+
+  const results = dxdys.map((d) => ({
+    date: ymd(d.dxdyYmd),
+    place: d.dxdyPlcNm || "",
+    result: RESULT_CODES[String(d.auctnDxdyRsltCd || "").padStart(3, "0")] || ""
+  }));
+  const failedCount = results.filter((r) => r.result === "유찰").length;
+  const latest = results.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] || null;
+
+  const minPrice =
+    gds.fstPbancLwsDspslPrc || gds.scndPbancLwsDspslPrc || gds.thrdPbancLwsDspslPrc || 0;
+
+  const intrpsTypes = [...new Set(intrps.map((i) => i.auctnIntrpsDvsNm).filter(Boolean))];
+
+  return {
+    info: {
+      court: base.cortSptNm || base.cortOfcNm || courtNameOf(base.cortOfcCd),
+      courtCode: base.cortOfcCd || "",
+      caseNo: base.userCsNo || String(base.csNo || ""),
+      caseName: base.csNm || "",
+      dept: base.cortAuctnJdbnNm || "",
+      receiptDate: ymd(base.csRcptYmd),
+      claimAmount: Number(base.clmAmt) || 0,
+      closedDate: ymd(base.csUltmtYmd),
+      status: base.csUltmtYmd
+        ? "종국"
+        : failedCount > 0
+        ? `유찰 ${failedCount}회`
+        : latest?.result || "진행중",
+      address: obj.userSt || "",
+      road,
+      building,
+      buildingName: obj.bldNm || "",
+      useName: USAGE_CODES[String(gds.auctnGdsUsgCd || "").padStart(2, "0")] || "",
+      listType: obj.auctnLstNm || "",
+      appraisal: Number(gds.aeeEvlAmt) || 0,
+      minPrice: Number(minPrice) || 0,
+      saleDate: ymd(gds.dspslDxdyYmd),
+      saleTime: hhmm(gds.fstDspslHm),
+      depositRate: Number(gds.prchDposRate) || 0,
+      saleResult: latest?.result || "",
+      saleResultDate: latest?.date || "",
+      courtRoom: latest?.place || "",
+      intrpsTypes,
+      markdown: gds.dspslGdsRmk || "",
+      specialNote: obj.ultmtNm || ""
+    }
   };
-
-  const appraisal = get("appraisal", { numeric: true });
-  const minPrice = get("minPrice", { numeric: true });
-
-  const info = {
-    court: get("court"),
-    caseNo: get("csNo"),
-    caseName: get("caseName"),
-    status: get("status"),
-    address: get("address"),
-    roadAddress: get("roadAddress"),
-    appraisal,
-    minPrice,
-    saleDate: get("saleDate", { numeric: true }),
-    area: get("area", { numeric: true }),
-    useName: get("useName"),
-    buildNo: get("buildNo"),
-    deposit: get("deposit", { numeric: true })
-  };
-
-  return { info, flatKeys: Object.keys(flat).slice(0, 400) };
 }

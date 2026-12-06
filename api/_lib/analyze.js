@@ -2,10 +2,11 @@
 
 import { searchCase, extractCaseInfo, COURT_DEEP_LINK } from "./court.js";
 import { fetchTrades } from "./rtms.js";
-import { findRegion, nearbyRegions, distanceKm } from "./regions.js";
-import { formatWon, formatArea, formatDate, parseWon, wonToManwon, recentMonths, todaySeoul, dotDate } from "./format.js";
+import { findRegion, nearbyRegions } from "./regions.js";
+import { formatWon, formatArea, wonToManwon, recentMonths, todaySeoul, dotDate } from "./format.js";
 
 const NEARBY_MONTHS = 6;
+const NEARBY_REGIONS = 6;
 
 function normalizeName(value) {
   return String(value || "")
@@ -29,7 +30,7 @@ function dedupeTrades(items) {
   for (const item of items) {
     if (item.canceled) continue;
     if (!item.price || !item.year || !item.month) continue;
-    const key = `${item.aptNm}|${item.umdNm}|${item.jibun}|${item.year}-${item.month}-${item.day}|${item.price}|${item.area}`;
+    const key = `${item.aptNm}|${item.jibun}|${item.year}-${item.month}-${item.day}|${item.price}|${item.area}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);
@@ -45,7 +46,7 @@ function sortDesc(items) {
   });
 }
 
-/** 단지/지번/동 단위로 대상 물건의 실거래를 골라낸다. */
+/** 단지명/지번/법정동 순으로 대상 물건의 실거래를 골라낸다. */
 function matchSubjectTrades(items, { aptName, umdNm, jibun, area }) {
   const aptKey = normalizeName(aptName);
   let matched = [];
@@ -59,8 +60,11 @@ function matchSubjectTrades(items, { aptName, umdNm, jibun, area }) {
     matched = items.filter((it) => it.jibun === jibun && (!umdNm || it.umdNm === umdNm));
     if (matched.length) how = "지번";
   }
-  if (!matched.length && aptKey) {
-    matched = items.filter((it) => normalizeName(it.aptNm).includes(aptKey) || aptKey.includes(normalizeName(it.aptNm)));
+  if (!matched.length && aptKey && aptKey.length >= 3) {
+    matched = items.filter((it) => {
+      const n = normalizeName(it.aptNm);
+      return n && (n.includes(aptKey) || aptKey.includes(n));
+    });
     if (matched.length) how = "단지명(부분일치)";
   }
   if (!matched.length && umdNm) {
@@ -76,45 +80,41 @@ function average(nums) {
   return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
 }
 
-/** 경매 응답에서 특이사항 키워드를 찾는다. */
-function registryFlags(flatKeys, raw) {
-  const text = JSON.stringify(raw || {});
-  const flags = [];
-  const map = [
-    ["유치권", "유치권 신고/주장"],
-    ["법정지상권", "법정지상권 성립 여지"],
-    ["지상권", "지상권 설정"],
-    ["가압류", "가압류"],
-    ["가처분", "가처분"],
-    ["근저당", "근저당권"],
-    ["임차권등기", "임차권등기명령"],
-    ["경매개시결정", "경매개시결정"],
-    ["배당요구", "배당요구 종기"],
-    ["분묘", "분묘기지권"]
-  ];
-  for (const [needle, label] of map) {
-    if (text.includes(needle)) flags.push(label);
+/** 이해관계인 구분(법원 자료)으로 권리관계 단서를 만든다. */
+function rightsNotes(intrpsTypes = []) {
+  const notes = [];
+  const map = {
+    가압류권자: "가압류권자",
+    가처분권자: "가처분권자",
+    근저당권자: "근저당권자",
+    저당권자: "저당권자",
+    배당요구권자: "배당요구권자",
+    임차인: "임차인",
+    교부권자: "교부권자(조세·국민건강보험 등)"
+  };
+  for (const [key, label] of Object.entries(map)) {
+    if (intrpsTypes.includes(key)) notes.push(`${label} 있음`);
   }
-  return { flags, keyCount: flatKeys.length };
+  return notes;
 }
 
 /**
  * 물건분석 메인.
- * @param {{caseNo:string, court?:string, address?:string, aptName?:string, area?:number|string, skipNearby?:boolean, debug?:boolean}} input
+ * @param {{caseNo:string, court?:string, address?:string, aptName?:string, area?:number|string,
+ *          skipNearby?:boolean, debug?:boolean}} input
  */
 export async function analyze(input) {
   const caseNo = String(input.caseNo || "").trim();
   const warnings = [];
-  let courtResult = null;
   let courtInfo = null;
   let courtError = null;
+  let courtRaw;
 
   if (input.court) {
-    courtResult = await searchCase({ courtName: input.court, caseNo });
+    const courtResult = await searchCase({ courtName: input.court, caseNo });
     if (courtResult.ok) {
-      const extracted = extractCaseInfo(courtResult.raw);
-      courtInfo = extracted.info;
-      courtInfo._flatKeys = extracted.flatKeys;
+      courtInfo = extractCaseInfo(courtResult.raw).info;
+      if (input.debug) courtRaw = courtResult.raw;
     } else {
       courtError = { code: courtResult.code, message: courtResult.message || "" };
     }
@@ -122,12 +122,13 @@ export async function analyze(input) {
     warnings.push("법원명이 없어 대법원 경매정보는 조회하지 않았습니다.");
   }
 
-  const address = input.address || courtInfo?.address || courtInfo?.roadAddress || "";
-  const aptName = input.aptName || courtInfo?.caseName || "";
-  const area = Number(String(input.area || courtInfo?.area || "").replace(/[^0-9.]/g, "")) || null;
+  const address = input.address || courtInfo?.address || courtInfo?.road || "";
+  const aptName = input.aptName || courtInfo?.buildingName || "";
+  const area = Number(String(input.area || "").replace(/[^0-9.]/g, "")) || null;
 
-  const region = findRegion(address);
-  if (!region) warnings.push("주소에서 시군구를 확인하지 못해 실거래가를 조회하지 못했습니다.");
+  const region = address ? findRegion(address) : null;
+  if (address && !region) warnings.push("주소에서 시군구를 확인하지 못해 실거래가를 조회하지 못했습니다.");
+  if (!address) warnings.push("주소가 없어 실거래가를 조회하지 못했습니다.");
 
   let subjectTrades = [];
   let volume12m = null;
@@ -139,23 +140,19 @@ export async function analyze(input) {
   if (region) {
     const months12 = recentMonths(12);
     const months6 = recentMonths(NEARBY_MONTHS);
-    const nearbyList = input.skipNearby ? [] : nearbyRegions(region, 50, 6);
+    const nearbyList = input.skipNearby ? [] : nearbyRegions(region, 50, NEARBY_REGIONS);
 
     const [subjectRes, nearbyRes] = await Promise.all([
       fetchTrades([region.code], months12, 10),
       nearbyList.length
-        ? fetchTrades(
-            nearbyList.map((r) => r.code),
-            months6,
-            10
-          )
+        ? fetchTrades(nearbyList.map((r) => r.code), months6, 10)
         : Promise.resolve({ items: [], errors: [] })
     ]);
 
     tradeErrors = subjectRes.errors || [];
 
     const umdNm = (address.match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
-    const jibun = (address.match(/(\d+-\d+|\d+)(?=\s|$)/) || [])[1] || "";
+    const jibun = (address.match(/(\d+-\d+)(?=\s|$)/) || address.match(/(?<=\s)(\d+)(?=\s|$)/) || [])[1] || "";
     const subject = matchSubjectTrades(dedupeTrades(subjectRes.items), { aptName, umdNm, jibun, area });
 
     subjectTrades = sortDesc(subject.matched).slice(0, 5).map((it) => ({
@@ -166,13 +163,12 @@ export async function analyze(input) {
       apt: it.aptNm || ""
     }));
 
-    const cutoff = recentMonths(12).slice(-12);
-    const cutoffKey = cutoff[cutoff.length - 1];
-    const volumeItems = subject.matched.filter((it) => {
+    const cutoffKey = months12[months12.length - 1];
+    volume12m = subject.matched.filter((it) => {
       const key = `${it.year}${String(it.month).padStart(2, "0")}`;
       return key >= cutoffKey;
-    });
-    volume12m = volumeItems.length;
+    }).length;
+
     tradeScope = subject.how
       ? `${region.sido} ${region.name} · ${subject.how} 기준`
       : `${region.sido} ${region.name} · 일치하는 단지를 찾지 못함`;
@@ -182,8 +178,6 @@ export async function analyze(input) {
       const similar = nearbyItems.filter((it) => (area ? similarArea(it.area, area) : true));
       const pool = similar.length ? similar : nearbyItems;
       const avgManwon = average(pool.map((it) => it.price));
-      const monthsCovered = NEARBY_MONTHS;
-      const monthlyAvg = pool.length ? Number((pool.length / monthsCovered).toFixed(1)) : 0;
 
       nearby = {
         avg: avgManwon ? formatWon(avgManwon) : "",
@@ -191,37 +185,53 @@ export async function analyze(input) {
         scope: nearbyList.length
           ? `반경 50km 내 최근접 ${nearbyList.length}개 시군구(${nearbyList
               .map((r) => r.name)
-              .join("·")}) · 최근 ${monthsCovered}개월 · 유사면적 ${area ? `${Math.round(area * 0.8)}~${Math.round(area * 1.2)}㎡` : "전체"}`
+              .join("·")}) · 최근 ${NEARBY_MONTHS}개월 · ${
+              area ? `유사면적 ${Math.round(area * 0.8)}~${Math.round(area * 1.2)}㎡` : "면적 전체"
+            }`
           : "주변 시군구를 찾지 못했습니다."
       };
-      nearbyVolume = { avg: monthlyAvg, months: monthsCovered, total: pool.length };
+      nearbyVolume = {
+        avg: pool.length ? Number((pool.length / NEARBY_MONTHS).toFixed(1)) : 0,
+        months: NEARBY_MONTHS,
+        total: pool.length
+      };
     }
   }
 
   const appraisalValue = wonToManwon(courtInfo?.appraisal);
   const minPriceValue = wonToManwon(courtInfo?.minPrice);
-  const rate = appraisalValue && minPriceValue ? Math.round((minPriceValue / appraisalValue) * 100) : null;
-  const flags = courtInfo ? registryFlags(courtInfo._flatKeys || [], courtResult?.raw).flags : [];
+  const rate =
+    appraisalValue && minPriceValue ? Math.round((minPriceValue / appraisalValue) * 100) : null;
+
+  const saleLine = courtInfo?.saleDate
+    ? `매각기일 ${dotDate(courtInfo.saleDate)}${courtInfo.saleTime ? ` ${courtInfo.saleTime}` : ""}`
+    : "";
+  const statusText = [courtInfo?.status, saleLine].filter(Boolean).join(" · ");
+
+  const rights = rightsNotes(courtInfo?.intrpsTypes);
+  const depositWon = courtInfo?.minPrice && courtInfo?.depositRate
+    ? Math.round((courtInfo.minPrice * courtInfo.depositRate) / 100)
+    : 0;
 
   const item = {
-    caseNo,
-    court: input.court || courtInfo?.court || "",
-    name: aptName || courtInfo?.caseName || "",
-    status: courtInfo?.status || "",
+    caseNo: courtInfo?.caseNo || caseNo,
+    court: courtInfo?.court || input.court || "",
+    name: aptName || courtInfo?.building || "",
+    status: statusText,
     address: {
-      road: courtInfo?.roadAddress || "",
-      lot: address || courtInfo?.address || "",
-      building: courtInfo?.buildNo || "",
-      area: area ? `${formatArea(area)}${courtInfo?.useName ? ` · ${courtInfo.useName}` : ""}` : courtInfo?.useName || ""
+      road: courtInfo?.road || "",
+      lot: courtInfo?.address || address || "",
+      building: courtInfo?.building || "",
+      area: area ? formatArea(area) : courtInfo?.listType || ""
     },
     rights: {
-      base: courtInfo?.baseRight || "",
-      baseNote: courtInfo?.baseRight
-        ? "매각물건명세서 기준"
+      base: rights.length ? rights.join(", ") : "",
+      baseNote: rights.length
+        ? "법원 이해관계인 목록 기준 · 최선순위(말소기준) 권리는 매각물건명세서로 확인"
         : "매각물건명세서·등기부로 최선순위(말소기준) 권리를 확인하세요.",
-      deposit: courtInfo?.deposit ? formatWon(wonToManwon(courtInfo.deposit)) : "",
-      depositNote: courtInfo?.deposit
-        ? "임차인 보증금(법원 자료 기준) · 인수 여부는 배당요구·대항력 확인 필요"
+      deposit: depositWon ? formatWon(wonToManwon(depositWon)) : "",
+      depositNote: depositWon
+        ? `매수신청보증금(최저가의 ${courtInfo.depositRate}%) · 임차인 보증금은 매각물건명세서 확인`
         : "임차인 보증금은 매각물건명세서·현황조사서에서 확인하세요.",
       assume: "",
       assumeNote: "인수되는 권리(대항력 임차인·유치권 등)는 매각물건명세서 기준으로 확인하세요."
@@ -236,7 +246,10 @@ export async function analyze(input) {
     nearby,
     nearbyVolume,
     registry: [
-      ...flags.map((f) => `법원 자료에 '${f}' 관련 기재가 있습니다.`),
+      ...(courtInfo?.claimAmount
+        ? [`청구금액 ${formatWon(wonToManwon(courtInfo.claimAmount))} (법원 자료)`]
+        : []),
+      ...rights.map((r) => `법원 이해관계인 목록에 ${r}이 있습니다.`),
       courtInfo ? "등기상 특이사항은 인터넷등기소(IROS) 등기사항전부증명서에서 확인하세요." : ""
     ].filter(Boolean),
     updatedAt: todaySeoul()
@@ -254,7 +267,7 @@ export async function analyze(input) {
       courtError,
       courtLink: COURT_DEEP_LINK,
       warnings,
-      caseRaw: input.debug && courtResult?.ok ? courtResult.raw : undefined
+      caseRaw: courtRaw
     }
   };
 }
