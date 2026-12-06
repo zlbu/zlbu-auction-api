@@ -191,9 +191,17 @@ export function extractCaseInfo(raw) {
 
   const intrpsTypes = [...new Set(intrps.map((i) => i.auctnIntrpsDvsNm).filter(Boolean))];
 
+  const courtName = (() => {
+    const spt = base.cortSptNm || "";
+    const ofc = base.cortOfcNm || courtNameOf(base.cortOfcCd);
+    if (spt && spt.includes("법원")) return spt;
+    if (spt && ofc) return `${ofc} ${spt}`;
+    return ofc || spt;
+  })();
+
   return {
     info: {
-      court: base.cortSptNm || base.cortOfcNm || courtNameOf(base.cortOfcCd),
+      court: courtName,
       courtCode: base.cortOfcCd || "",
       caseNo: base.userCsNo || String(base.csNo || ""),
       caseName: base.csNm || "",
