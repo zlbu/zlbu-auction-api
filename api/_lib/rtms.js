@@ -122,18 +122,34 @@ export async function fetchMonth(lawdCd, ym, { endpoint = "dev" } = {}) {
  * @param {string[]} lawdCds
  * @param {string[]} months
  */
-export async function fetchTrades(lawdCds, months, concurrency = 8) {
+export async function fetchTrades(lawdCds, months, concurrency = 4) {
   const jobs = [];
   for (const lawdCd of lawdCds) {
     for (const ym of months) jobs.push({ lawdCd, ym });
   }
-  const results = await mapLimit(jobs, concurrency, ({ lawdCd, ym }) => fetchMonth(lawdCd, ym));
+  const run = async ({ lawdCd, ym }) => {
+    let r = await fetchMonth(lawdCd, ym);
+    // 일시 실패(네트워크·서버 응답 깨짐)는 한 번만 다시 시도한다.
+    if (!r.ok && ["NETWORK", "XML_RESPONSE", "API_ERROR"].includes(r.code)) {
+      await new Promise((res) => setTimeout(res, 400));
+      memo.delete(`dev:${lawdCd}:${ym}`);
+      r = await fetchMonth(lawdCd, ym);
+    }
+    return { ...r, lawdCd, ym };
+  };
+  const results = await mapLimit(jobs, concurrency, run);
   const items = [];
   const errors = [];
   for (const r of results) {
     if (!r) continue;
+    if (r.error) {
+      errors.push({ code: "JOB_ERROR", message: r.error });
+      continue;
+    }
     if (r.ok) items.push(...r.items);
-    else if (r.code && r.code !== "NO_KEY") errors.push({ code: r.code, message: r.message });
+    else if (r.code && r.code !== "NO_KEY") {
+      errors.push({ code: r.code, message: r.message, lawdCd: r.lawdCd, ym: r.ym });
+    }
   }
-  return { items, errors };
+  return { items, errors, requested: jobs.length };
 }

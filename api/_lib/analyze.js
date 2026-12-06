@@ -144,9 +144,9 @@ export async function analyze(input) {
     const nearbyList = input.skipNearby ? [] : nearbyRegions(region, 50, NEARBY_REGIONS);
 
     const [subjectRes, nearbyRes] = await Promise.all([
-      fetchTrades([region.code], months12, 10),
+      fetchTrades([region.code], months12, 4),
       nearbyList.length
-        ? fetchTrades(nearbyList.map((r) => r.code), months6, 10)
+        ? fetchTrades(nearbyList.map((r) => r.code), months6, 4)
         : Promise.resolve({ items: [], errors: [] })
     ]);
 
