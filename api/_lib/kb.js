@@ -92,6 +92,18 @@ export function guessComplexName(address) {
   return "";
 }
 
+async function searchComplexList(keyword) {
+  const res = await kbGet("/land-complex/serch/intgraSerch", {
+    검색설정명: "SRC_HSCM",
+    검색키워드: keyword,
+    출력갯수: 10,
+    페이지설정값: 1
+  });
+  if (!res.ok) return { ok: false, code: res.code, message: res.message };
+  const list = res.data?.data?.HSCM?.data || res.data?.HSCM?.data || [];
+  return { ok: true, list };
+}
+
 /** 검색 결과 중 입력한 단지·동과 가장 잘 맞는 단지를 고른다. */
 function pickComplex(list, { keyword, umdNm }) {
   if (!Array.isArray(list) || !list.length) return null;
@@ -188,16 +200,27 @@ export async function lookupKbPrice({ aptName, address, umdNm, area } = {}) {
   const cached = memoGet(memoKey);
   if (cached) return cached;
 
-  const search = await kbGet("/land-complex/serch/intgraSerch", {
-    검색설정명: "SRC_HSCM",
-    검색키워드: keyword,
-    출력갯수: 10,
-    페이지설정값: 1
-  });
+  const search = await searchComplexList(keyword);
   if (!search.ok) {
     return { ok: false, code: search.code, message: search.message || "KB부동산 검색에 실패했습니다." };
   }
-  const list = search.data?.data?.HSCM?.data || search.data?.HSCM?.data || [];
+  let list = search.list;
+  /* KB 검색은 '미주비치아파트'처럼 뒤에 붙인 말을 붙이면 결과가 없다.
+     접미어를 떼거나 마지막 단어만으로 한 번 더 찾는다. */
+  if (!list.length) {
+    const alt = keyword.replace(/\s*(아파트|단지|빌라|타워|맨션|주상복합|오피스텔)\s*$/, "").trim();
+    if (alt && alt !== keyword) {
+      const s2 = await searchComplexList(alt);
+      if (s2.ok) list = s2.list;
+    }
+  }
+  if (!list.length && /\s/.test(keyword.trim())) {
+    const last = keyword.trim().split(/\s+/).pop();
+    if (last && last.length >= 2 && last !== keyword) {
+      const s3 = await searchComplexList(last);
+      if (s3.ok) list = s3.list;
+    }
+  }
   const complex = pickComplex(list, { keyword, umdNm });
   if (!complex) {
     const out = {
