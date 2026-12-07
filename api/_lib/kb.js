@@ -80,9 +80,11 @@ export function guessComplexName(address) {
     .split(/\s+/)
     .filter(Boolean);
   const skip = /(시|도|군|구|동|읍|면|리|로|길|가|번지|호|층|동호수)$/;
+  const SIDO = /^(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주)/;
   for (let i = tokens.length - 1; i >= 0; i--) {
     const t = tokens[i];
     if (/^\d/.test(t)) continue;
+    if (SIDO.test(t)) continue;
     if (/(로|길)$/.test(t)) continue; /* 도로명은 단지명이 아니다 */
     if (skip.test(t) && t.length <= 6) continue;
     if (/^[가-힣A-Za-z0-9()]+$/.test(t) && t.length >= 2) return t;
