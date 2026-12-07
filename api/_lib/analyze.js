@@ -227,7 +227,9 @@ export async function analyze(input) {
   const months3 = recentMonths(3);
   const cutoff3 = months3[months3.length - 1];
   const matched3 = subjectMatched.filter(
-    (it) => `${it.year}${String(it.month).padStart(2, "0")}` >= cutoff3
+    (it) =>
+      `${it.year}${String(it.month).padStart(2, "0")}` >= cutoff3 &&
+      (!area || !it.area || similarArea(it.area, area, 0.1, 4))
   );
   const prices3 = matched3.map((it) => it.price).filter((n) => Number(n) > 0);
   const avg3 = prices3.length ? Math.round(prices3.reduce((a, b) => a + b, 0) / prices3.length) : 0;
