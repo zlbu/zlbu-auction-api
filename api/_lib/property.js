@@ -275,14 +275,10 @@ export async function profileProperty({ address, aptName, area, floor, months = 
 function basicText(p) {
   const parts = [];
   if (p.address.lot) parts.push(p.address.lot);
+  const lot = String(p.address.lot || "").replace(/\s+/g, "");
+  if (p.name && !lot.includes(String(p.name).replace(/\s+/g, ""))) parts.push(p.name);
   if (p.buildYear) parts.push(`${p.buildYear}년 준공`);
   if (p.households) parts.push(`${Number(p.households).toLocaleString("ko-KR")}세대`);
-  if (p.area.m2) parts.push(`전용 ${Number(p.area.m2).toFixed(2)}㎡`);
-  if (p.latestTrade) {
-    parts.push(
-      `최근 실거래 ${p.latestTrade.price} (${p.latestTrade.date}${p.latestTrade.floor ? `, ${p.latestTrade.floor}층` : ""})`
-    );
-  }
   return parts.join(" · ");
 }
 
