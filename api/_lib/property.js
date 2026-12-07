@@ -251,7 +251,12 @@ export async function profileProperty({ address, aptName, area, floor, months = 
     property,
     display: {
       title: [name, property.floor ? `${property.floor}층` : ""].filter(Boolean).join(" "),
-      area: areaText(property.area.m2, property.area.supplyM2),
+      area:
+        areaText(property.area.m2, property.area.supplyM2) +
+        (property.floor && property.area.m2 ? ` · ${property.floor}층` : "") +
+        (["실거래 최다 평형", "KB시세 기준"].includes(areaSource) && property.area.m2
+          ? ` (${areaSource} · 확인 필요)`
+          : ""),
       areaNote:
         property.area.source === "실거래 최다 평형"
           ? "실거래가 가장 많은 평형 기준입니다 — 실제 평형으로 고쳐 주세요"
