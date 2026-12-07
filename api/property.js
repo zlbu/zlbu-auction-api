@@ -157,12 +157,19 @@ export default async function handler(req, res) {
 
 function caseBasic(info, p) {
   const parts = [];
-  if (info.address) parts.push(info.address);
-  if (info.building) parts.push(info.building);
-  if (p.buildYear) parts.push(`${p.buildYear}년 준공`);
-  if (p.households) parts.push(`${Number(p.households).toLocaleString("ko-KR")}세대`);
-  if (info.appraisal) parts.push(`감정가 ${formatWon(wonToManwon(info.appraisal))}`);
-  if (info.minPrice) parts.push(`최저가 ${formatWon(wonToManwon(info.minPrice))}`);
+  const push = (v) => {
+    const s = String(v || "").replace(/\s+/g, "");
+    if (!s) return;
+    if (parts.some((x) => x.replace(/\s+/g, "").includes(s) || s.includes(x.replace(/\s+/g, "")))) return;
+    parts.push(v);
+  };
+  push(info.address);
+  push(info.building);
+  if (p.floor) push(`${p.floor}층`);
+  if (p.buildYear) push(`${p.buildYear}년 준공`);
+  if (p.households) push(`${Number(p.households).toLocaleString("ko-KR")}세대`);
+  if (info.appraisal) push(`감정가 ${formatWon(wonToManwon(info.appraisal))}`);
+  if (info.minPrice) push(`최저가 ${formatWon(wonToManwon(info.minPrice))}`);
   return parts.join(" · ");
 }
 

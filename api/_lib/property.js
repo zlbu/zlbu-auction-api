@@ -174,11 +174,14 @@ export async function profileProperty({ address, aptName, area, floor, months = 
   let areaNum = Number(String(area == null ? "" : area).replace(/[^0-9.]/g, "")) || null;
   let areaSource = areaNum ? "입력" : "";
 
-  const window = recentMonths(months);
+  /* 평형을 고르는 기준은 1년치로 넉넉히 보고(3개월치만 보면 다른 평형이 대표가 됨),
+     화면·서식에 싣는 실거래는 요청한 최근 n개월만 잘라 쓴다. */
+  const yearWindow = recentMonths(12);
+  const window = yearWindow.slice(0, months);
   let rawItems = [];
   let tradeErrors = [];
   if (region) {
-    const res = await fetchTrades([region.code], window, 3);
+    const res = await fetchTrades([region.code], yearWindow, 4);
     rawItems = res.items || [];
     tradeErrors = res.errors || [];
   }
@@ -202,8 +205,9 @@ export async function profileProperty({ address, aptName, area, floor, months = 
     ? subject.matched.filter((it) => !it.area || similarArea(it.area, areaNum, 0.1, 4))
     : subject.matched;
   const pool = sameArea.length ? sameArea : subject.matched;
+  const pool3 = pool.filter((it) => `${it.year}${String(it.month).padStart(2, "0")}` >= window[window.length - 1]);
 
-  const trades3m = summarizeTrades(pool, window);
+  const trades3m = summarizeTrades(pool3, window);
   const latest = sortDesc(pool)[0] || null;
   const buildYear =
     (latest && latest.buildYear) ||
@@ -253,7 +257,6 @@ export async function profileProperty({ address, aptName, area, floor, months = 
       title: [name, property.floor ? `${property.floor}층` : ""].filter(Boolean).join(" "),
       area:
         areaText(property.area.m2, property.area.supplyM2) +
-        (property.floor && property.area.m2 ? ` · ${property.floor}층` : "") +
         (["실거래 최다 평형", "KB시세 기준"].includes(areaSource) && property.area.m2
           ? ` (${areaSource} · 확인 필요)`
           : ""),
@@ -282,6 +285,7 @@ function basicText(p) {
   if (p.address.lot) parts.push(p.address.lot);
   const lot = String(p.address.lot || "").replace(/\s+/g, "");
   if (p.name && !lot.includes(String(p.name).replace(/\s+/g, ""))) parts.push(p.name);
+  if (p.floor) parts.push(`${p.floor}층`);
   if (p.buildYear) parts.push(`${p.buildYear}년 준공`);
   if (p.households) parts.push(`${Number(p.households).toLocaleString("ko-KR")}세대`);
   return parts.join(" · ");
