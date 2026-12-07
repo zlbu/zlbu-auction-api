@@ -90,10 +90,13 @@ export default async function handler(req, res) {
   const address =
     (caseInfo && (caseInfo.address || caseInfo.road)) || (isCase ? "" : q);
   const aptName = (caseInfo && caseInfo.buildingName) || "";
+  // 경매 물건 표시에 "105동 18층1801호" 처럼 층이 있으면 그 층을 서식에 남긴다
+  const floorMatch = String((caseInfo && (caseInfo.building || caseInfo.listType)) || "").match(/(\d{1,3})층/);
+  const floor = floorMatch ? floorMatch[1] : "";
 
   let prof;
   try {
-    prof = await profileProperty({ address, aptName, area: areaInput });
+    prof = await profileProperty({ address, aptName, area: areaInput, floor });
   } catch (err) {
     return sendJson(req, res, 500, {
       ok: false,

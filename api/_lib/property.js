@@ -166,7 +166,7 @@ export { areaText, kbText, pyeongOf, formatWon };
  * 주소(또는 단지명) 하나로 기본 부동산 표시·최근 3개월 실거래·KB시세를 모은다.
  * @param {{address?:string, aptName?:string, area?:number|string, months?:number}} input
  */
-export async function profileProperty({ address, aptName, area, months = 3 } = {}) {
+export async function profileProperty({ address, aptName, area, floor, months = 3 } = {}) {
   const warnings = [];
   const region = address ? findRegion(address) : null;
   if (address && !region) warnings.push("주소에서 시군구를 확인하지 못해 실거래가를 조회하지 못했습니다.");
@@ -194,11 +194,17 @@ export async function profileProperty({ address, aptName, area, months = 3 } = {
 
   if (!areaNum && subject.matched.length) {
     areaNum = mostCommonArea(subject.matched);
-    if (areaNum) areaSource = "실거래 기준";
+    if (areaNum) areaSource = "실거래 최다 평형";
   }
 
-  const trades3m = summarizeTrades(subject.matched, window);
-  const latest = sortDesc(subject.matched)[0] || null;
+  // 평형을 알면 그 평형대(±10%) 거래만 모은다 — 59㎡와 210㎡를 섞어 평균 내지 않도록
+  const sameArea = areaNum
+    ? subject.matched.filter((it) => !it.area || similarArea(it.area, areaNum, 0.1, 4))
+    : subject.matched;
+  const pool = sameArea.length ? sameArea : subject.matched;
+
+  const trades3m = summarizeTrades(pool, window);
+  const latest = sortDesc(pool)[0] || null;
   const buildYear =
     (latest && latest.buildYear) ||
     (subject.matched.find((it) => it.buildYear) || {}).buildYear ||
@@ -230,7 +236,7 @@ export async function profileProperty({ address, aptName, area, months = 3 } = {
       supplyPyeong: supplyM2 ? pyeongOf(supplyM2) : "",
       source: areaSource
     },
-    floor: latest && latest.floor ? latest.floor : null,
+    floor: Number(floor) || null,
     buildYear: buildYear || (kb && kb.buildYear) || null,
     households,
     trades3m,
@@ -246,6 +252,12 @@ export async function profileProperty({ address, aptName, area, months = 3 } = {
     display: {
       title: [name, property.floor ? `${property.floor}층` : ""].filter(Boolean).join(" "),
       area: areaText(property.area.m2, property.area.supplyM2),
+      areaNote:
+        property.area.source === "실거래 최다 평형"
+          ? "실거래가 가장 많은 평형 기준입니다 — 실제 평형으로 고쳐 주세요"
+          : property.area.source === "KB시세 기준"
+          ? "KB 대표 평형 기준입니다 — 실제 평형으로 고쳐 주세요"
+          : "",
       basic: basicText(property),
       trades3m: tradesText(property.trades3m),
       kb: kbText(kb)
