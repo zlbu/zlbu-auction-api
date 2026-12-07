@@ -2,6 +2,7 @@
 
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import { analyze } from "./_lib/analyze.js";
+import { normalizeCaseNo } from "./_lib/case.js";
 
 export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;
@@ -63,12 +64,4 @@ function safeJson(text) {
   } catch {
     return null;
   }
-}
-
-/** "2025 타경 6271" / "2025-6271" / "2025타경6271" → "2025타경6271" */
-export function normalizeCaseNo(input) {
-  const compact = String(input).replace(/\s+/g, "");
-  const m = compact.match(/(20\d{2})\D*?(?:타경|경매|타)?\D*?(\d{1,7})/);
-  if (!m) return "";
-  return `${m[1]}타경${String(Number(m[2]))}`;
 }

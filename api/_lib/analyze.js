@@ -4,6 +4,8 @@ import { searchCase, extractCaseInfo, COURT_DEEP_LINK } from "./court.js";
 import { fetchTrades } from "./rtms.js";
 import { findRegion, nearbyRegions } from "./regions.js";
 import { formatWon, formatArea, wonToManwon, recentMonths, todaySeoul, dotDate } from "./format.js";
+import { lookupKbPrice } from "./kb.js";
+import { kbText, areaText } from "./property.js";
 
 const NEARBY_MONTHS = 6;
 const NEARBY_REGIONS = 6;
@@ -124,6 +126,7 @@ export async function analyze(input) {
 
   const address = input.address || courtInfo?.address || courtInfo?.road || "";
   const aptName = input.aptName || courtInfo?.buildingName || "";
+  const umdNmOfAddress = (String(address).match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
   let area = Number(String(input.area || "").replace(/[^0-9.]/g, "")) || null;
   let areaSource = area ? "입력" : "";
 
@@ -132,6 +135,7 @@ export async function analyze(input) {
   if (!address) warnings.push("주소가 없어 실거래가를 조회하지 못했습니다.");
 
   let subjectTrades = [];
+  let subjectMatched = [];
   let volume12m = null;
   let tradeScope = "";
   let nearby = null;
@@ -157,6 +161,7 @@ export async function analyze(input) {
     const umdNm = (address.match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
     const jibun = (address.match(/(\d+-\d+)(?=\s|$)/) || address.match(/(?<=\s)(\d+)(?=\s|$)/) || [])[1] || "";
     const subject = matchSubjectTrades(dedupeTrades(subjectRes.items), { aptName, umdNm, jibun, area });
+    subjectMatched = subject.matched;
 
     subjectTrades = sortDesc(subject.matched).slice(0, 5).map((it) => ({
       date: dealDate(it),
@@ -217,6 +222,39 @@ export async function analyze(input) {
   }
 
   const appraisalValue = wonToManwon(courtInfo?.appraisal);
+
+  /* 최근 3개월 실거래(국토부) — 물건분석 카드와 대출상담 서식이 함께 씁니다 */
+  const months3 = recentMonths(3);
+  const cutoff3 = months3[months3.length - 1];
+  const matched3 = subjectMatched.filter(
+    (it) => `${it.year}${String(it.month).padStart(2, "0")}` >= cutoff3
+  );
+  const prices3 = matched3.map((it) => it.price).filter((n) => Number(n) > 0);
+  const avg3 = prices3.length ? Math.round(prices3.reduce((a, b) => a + b, 0) / prices3.length) : 0;
+  const trades3m = {
+    from: `${months3[2].slice(0, 4)}.${months3[2].slice(4)}`,
+    to: `${months3[0].slice(0, 4)}.${months3[0].slice(4)}`,
+    count: prices3.length,
+    avg: avg3 ? formatWon(avg3) : "",
+    min: prices3.length ? formatWon(Math.min(...prices3)) : "",
+    max: prices3.length ? formatWon(Math.max(...prices3)) : "",
+    items: sortDesc(matched3).slice(0, 6).map((it) => ({
+      date: dealDate(it),
+      price: formatWon(it.price),
+      area: it.area ? Number(it.area.toFixed(2)) : null,
+      floor: it.floor || null
+    }))
+  };
+
+  /* KB부동산 KB시세 */
+  let kb = null;
+  let kbNote = "";
+  if (aptName || address) {
+    const kbRes = await lookupKbPrice({ aptName, address, umdNm: umdNmOfAddress, area });
+    if (kbRes.ok) kb = { ...kbRes.price, text: kbText(kbRes.price) };
+    else kbNote = kbRes.message || "KB시세를 가져오지 못했습니다.";
+  }
+
   const minPriceValue = wonToManwon(courtInfo?.minPrice);
   const rate =
     appraisalValue && minPriceValue ? Math.round((minPriceValue / appraisalValue) * 100) : null;
@@ -260,6 +298,9 @@ export async function analyze(input) {
       rate: rate ? `${rate}%` : ""
     },
     trades: subjectTrades,
+    trades3m,
+    kbPrice: kb,
+    kbNote,
     volume12m,
     nearby,
     nearbyVolume,

@@ -14,6 +14,8 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | 경로 | 설명 |
 | --- | --- |
 | `GET /api/analyze?caseNo=2025타경6271&court=부산지법 동부지원` | 물건분석 리포트(JSON) |
+| `GET /api/property?q=2025타경6271&court=부산지법 동부지원` | 대출상담 서식용 기본 부동산 표시(면적·준공·세대수) + 최근 3개월 실거래 + KB시세 |
+| `GET /api/property?q=남양주시 호평동 호평파라곤` | 주소/단지명으로 위와 같은 조회 |
 | `GET /api/trades?lawdCd=26350&ym=202611` | 실거래가 원본 확인용 |
 | `GET /api/probe?caseNo=...&court=...` | 외부 연동 진단(공공데이터 키·대법원 접속) |
 
@@ -61,6 +63,13 @@ Vercel 대시보드 → Project → Settings → Environment Variables 에서 �
 
 ## 동작 메모
 
+- **최근 3개월 실거래**: 국토부 아파트 매매 실거래에서 같은 단지(단지명 → 지번 → 법정동+유사면적 순) 계약을
+  최근 3개월(이번 달 포함)로 잘라 건수·최저·평균·최고와 목록을 돌려줍니다.
+  `/api/analyze` 응답의 `item.trades3m`, 대출상담 서식은 `property.trades3m`을 씁니다.
+- **KB시세**: KB부동산 공개 웹 JSON(비로그인) 3단계 — 단지 검색(`intgraSerch`, `SRC_HSCM`)
+  → 평형별 시세(`mpriByType`) → 기준년월(`WholQuotList`). 전용면적이 같으면 그 평형,
+  모르면 KB가 단지 대표로 내세우는 평형(`complex/main`의 `대표면적일련번호`)을 씁니다.
+  시세가 없거나 비아파트면 값을 지어내지 않고 `kbPrice:null` + `kbNote`(이유)로 돌려줍니다.
 - **대법원 조회**: 사건검색 페이지에서 세션 쿠키를 먼저 받은 뒤 `POST /pgj/pgj15A/selectAuctnCsSrchRslt.on`
   (`{"dma_srchCsDtlInf":{"cortOfcCd":"B000412","csNo":"2025타경6271"}}`).
   법원은 코드로 보내야 하므로 `api/_lib/courts-data.js`(60개 법원)에서 이름→코드를 변환합니다.
