@@ -103,19 +103,37 @@ function rightsNotes(intrpsTypes = []) {
 /**
  * 물건분석 메인.
  * @param {{caseNo:string, court?:string, address?:string, aptName?:string, area?:number|string,
- *          skipNearby?:boolean, debug?:boolean}} input
+ *          itemNo?:number|string, skipNearby?:boolean, debug?:boolean}} input
  */
 export async function analyze(input) {
   const caseNo = String(input.caseNo || "").trim();
+  const itemNo = Number(String(input.itemNo == null ? "" : input.itemNo).replace(/[^0-9]/g, "")) || 0;
   const warnings = [];
   let courtInfo = null;
+  let courtItems = [];
   let courtError = null;
   let courtRaw;
 
   if (input.court) {
     const courtResult = await searchCase({ courtName: input.court, caseNo });
     if (courtResult.ok) {
-      courtInfo = extractCaseInfo(courtResult.raw).info;
+      const extracted = extractCaseInfo(courtResult.raw, itemNo || 1);
+      courtItems = extracted.items || [];
+      if (!extracted.itemFound) {
+        /* 물건번호가 틀림 — 화면이 물건 선택지를 보여 줄 수 있게 목록을 같이 돌려 준다 */
+        return {
+          ok: false,
+          code: "ITEM_NOT_FOUND",
+          message: `이 사건은 물건 ${
+            extracted.itemCount
+          }개입니다. 물건번호 ${itemNo}번은 없습니다 — 1~${extracted.itemCount}번 중에서 골라 주세요.`,
+          caseNo,
+          court: extracted.info?.court || input.court || "",
+          itemNo,
+          items: courtItems
+        };
+      }
+      courtInfo = extracted.info;
       if (input.debug) courtRaw = courtResult.raw;
     } else {
       courtError = { code: courtResult.code, message: courtResult.message || "" };
@@ -273,6 +291,8 @@ export async function analyze(input) {
 
   const item = {
     caseNo: courtInfo?.caseNo || caseNo,
+    objNo: courtInfo?.objNo || 0,
+    itemCount: courtInfo?.itemCount || 0,
     court: courtInfo?.court || input.court || "",
     name: aptName || courtInfo?.building || "",
     status: statusText,
@@ -319,6 +339,7 @@ export async function analyze(input) {
   return {
     ok: true,
     item,
+    items: courtItems,
     meta: {
       source: "대법원 법원경매정보 + 국토교통부 아파트 매매 실거래가",
       regionCode: region?.code || null,

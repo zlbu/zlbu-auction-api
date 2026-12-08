@@ -165,13 +165,65 @@ function hhmm(value) {
   return `${s.slice(0, 2)}:${s.slice(2, 4)}`;
 }
 
-/** 응답에서 리포트에 필요한 값을 뽑아낸다. */
-export function extractCaseInfo(raw) {
+/* 물건 하나의 최저매각가격 — 1·2·3차 중 값이 있는 것 */
+function minPriceOf(gds) {
+  return Number(
+    gds?.fstPbancLwsDspslPrc || gds?.scndPbancLwsDspslPrc || gds?.thrdPbancLwsDspslPrc || 0
+  ) || 0;
+}
+
+/* 목록 항목의 물건번호 — 물건 목록은 dspslObjctSeq, 경매물건·기일내역은 dspslGdsSeq 가 같은 번호다.
+   (2024타경6934 실응답 확인: dlt_rletCsDspslObjctLst[].dspslObjctSeq=1·2·3,
+    dlt_dspslGdsDspslObjctLst[].dspslGdsSeq=1·2·3, dlt_rletCsGdsDtsDxdyInf[].dspslGdsSeq=1·2·3) */
+function seqOf(entry, index) {
+  const raw =
+    entry && entry.dspslObjctSeq != null
+      ? entry.dspslObjctSeq
+      : entry && entry.dspslGdsSeq != null
+      ? entry.dspslGdsSeq
+      : null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : index + 1;
+}
+
+/**
+ * 사건 응답의 물건 목록 — 물건번호로 경매물건(감정가·최저가·기일)과 기일내역(유찰 등)을 짝지어 돌려준다.
+ * 한 사건에 물건이 여러 개면 물건마다 한 항목이다.
+ */
+export function caseItemList(raw) {
+  const data = raw?.data || {};
+  const objects = Array.isArray(data.dlt_rletCsDspslObjctLst) ? data.dlt_rletCsDspslObjctLst : [];
+  const goodsList = Array.isArray(data.dlt_dspslGdsDspslObjctLst) ? data.dlt_dspslGdsDspslObjctLst : [];
+  const dxdyList = Array.isArray(data.dlt_rletCsGdsDtsDxdyInf) ? data.dlt_rletCsGdsDtsDxdyInf : [];
+  const anchor = objects.length ? objects : goodsList;
+
+  const goodsBySeq = new Map();
+  goodsList.forEach((g, i) => {
+    const seq = seqOf(g, i);
+    if (!goodsBySeq.has(seq)) goodsBySeq.set(seq, g);
+  });
+
+  return anchor.map((entry, i) => {
+    const objNo = seqOf(entry, i);
+    const gds = goodsBySeq.get(objNo) || goodsList[i] || {};
+    let own = dxdyList.filter((d) => Number(d.dspslGdsSeq) === objNo);
+    /* 기일내역에 물건번호가 없거나 어긋나면 같은 순서로 짚는다(개수까지 같을 때만) */
+    if (!own.length && dxdyList.length === anchor.length && dxdyList[i]) own = [dxdyList[i]];
+    return { objNo, obj: objects.length ? entry : gds, gds, dxdys: own };
+  });
+}
+
+/** 응답에서 리포트에 필요한 값을 뽑아낸다. itemNo 는 물건번호(기본 1번). */
+export function extractCaseInfo(raw, itemNo = 1) {
   const data = raw?.data || {};
   const base = data.dma_csBasInf || {};
-  const obj = (data.dlt_rletCsDspslObjctLst || [])[0] || {};
-  const gds = (data.dlt_dspslGdsDspslObjctLst || [])[0] || {};
-  const dxdys = data.dlt_rletCsGdsDtsDxdyInf || [];
+  const list = caseItemList(raw);
+  const want = Number(itemNo) > 0 ? Math.floor(Number(itemNo)) : 1;
+  const hit = list.find((it) => it.objNo === want) || null;
+  const picked = hit || list[0] || { objNo: want, obj: {}, gds: {}, dxdys: [] };
+  const obj = picked.obj || {};
+  const gds = picked.gds || {};
+  const dxdys = picked.dxdys || [];
   const intrps = data.dlt_rletCsIntrpsLst || [];
 
   const roadParts = [obj.rdnmSdNm, obj.rdnmSggNm, obj.rdnm, obj.rdnmBldNo].filter(Boolean);
@@ -186,8 +238,7 @@ export function extractCaseInfo(raw) {
   const failedCount = results.filter((r) => r.result === "유찰").length;
   const latest = results.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)))[0] || null;
 
-  const minPrice =
-    gds.fstPbancLwsDspslPrc || gds.scndPbancLwsDspslPrc || gds.thrdPbancLwsDspslPrc || 0;
+  const minPrice = minPriceOf(gds);
 
   const intrpsTypes = [...new Set(intrps.map((i) => i.auctnIntrpsDvsNm).filter(Boolean))];
 
@@ -199,8 +250,30 @@ export function extractCaseInfo(raw) {
     return ofc || spt;
   })();
 
+  const items = list.map((it) => {
+    const o = it.obj || {};
+    const g = it.gds || {};
+    return {
+      objNo: it.objNo,
+      listType: o.auctnLstNm || "",
+      useName: USAGE_CODES[String(g.auctnGdsUsgCd || "").padStart(2, "0")] || "",
+      address: o.userSt || "",
+      building: [o.bldNm, o.bldDtlDts].filter(Boolean).join(" "),
+      appraisal: Number(g.aeeEvlAmt) || 0,
+      minPrice: minPriceOf(g),
+      saleDate: ymd(g.dspslDxdyYmd),
+      saleTime: hhmm(g.fstDspslHm)
+    };
+  });
+
   return {
+    objNo: picked.objNo,
+    itemCount: list.length,
+    itemFound: Boolean(hit) || (!list.length && want === 1),
+    items,
     info: {
+      objNo: picked.objNo,
+      itemCount: list.length,
       court: courtName,
       courtCode: base.cortOfcCd || "",
       caseNo: base.userCsNo || String(base.csNo || ""),

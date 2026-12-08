@@ -39,12 +39,17 @@ export default async function handler(req, res) {
     const result = await analyze({
       caseNo,
       court: String(params.court || "").trim(),
+      itemNo: params.itemNo || params.objNo || params.item || "",
       address: String(params.address || "").trim(),
       aptName: String(params.aptName || params.name || "").trim(),
       area: params.area || params.size || "",
       skipNearby: params.nearby === "0" || params.nearby === "false",
       debug: params.debug === "1" || params.debug === "true"
     });
+    /* 물건번호가 없는 사건 — 화면이 물건 목록에서 다시 고를 수 있게 목록과 함께 돌려 준다 */
+    if (result && result.ok === false && result.code === "ITEM_NOT_FOUND") {
+      return sendJson(req, res, 404, result, 60);
+    }
     // 실거래/경매를 제대로 못 채운 응답은 오래 캐시하지 않는다(일시 장애가 6시간 굳지 않도록).
     const solid =
       result?.item && (result.item.trades?.length > 0 || result.item.nearby || result.meta?.courtError === null);
