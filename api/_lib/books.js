@@ -15,14 +15,14 @@ export const TOKEN_DAYS = 30;
 
 /* 판매 상품 — id 는 books.html 의 PRODUCTS[].id 와 같아야 합니다. */
 export const BOOKS = {
-  gyeongmae: { title: "경매근육", price: 6000, file: "gyeongmae.pdf.enc", pages: 261 },
-  imdae: { title: "임대근육", price: 6000, file: "imdae.pdf.enc", pages: 244 },
-  am: { title: "아무것도 아닌 암(앎)", price: 6000, file: "am.pdf.enc", pages: 361 },
-  "1eok": { title: "1억 근육", price: 6000, file: "1eok.pdf.enc", pages: 296 }
+  gyeongmae: { title: "경매근육", price: 7000, file: "gyeongmae.pdf.enc", pages: 261 },
+  imdae: { title: "임대근육", price: 7000, file: "imdae.pdf.enc", pages: 244 },
+  am: { title: "아무것도 아닌 암(앎)", price: 7000, file: "am.pdf.enc", pages: 361 },
+  "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 }
 };
 
 /* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */
-const SET_PRICE = 9000;
+const SET_PRICE = 11000;
 const SET_MEMBERS = ["gyeongmae", "imdae"];
 
 export function isBook(id) {
@@ -48,7 +48,7 @@ export function normalizeItems(raw) {
   return out.length ? out : null;
 }
 
-/** 금액 계산 — 세트(경매+임대)를 함께 담으면 9,000원. */
+/** 금액 계산 — 세트(경매+임대)를 함께 담으면 11,000원. */
 export function priceFor(ids) {
   const list = (ids || []).filter(isBook);
   let sum = 0;
