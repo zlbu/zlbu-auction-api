@@ -109,8 +109,7 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     return sendJson(req, res, 200, {
       ok: true,
-      service: "zelbu-payapp",
-      userid: userid || null,
+      service: "zlbu-payapp",
       ready: !!userid,
       webhookVerify: hasLinkval,
       feedbackurl: FEEDBACK_URL,
@@ -129,6 +128,23 @@ export default async function handler(req, res) {
       ok: false,
       code: "NO_KEY",
       message: "PAYAPP_USERID 환경변수가 설정되지 않았습니다."
+    });
+  }
+
+  /* 다른 사이트에 끼워 넣은 결제 링크 요청을 막는다(즐부 페이지·로컬에서만).
+     브라우저가 보내는 Origin 이 있고 허용 목록에 없으면 거절한다. */
+  const origin = String(req.headers.origin || "");
+  const originOk =
+    !origin ||
+    origin === "https://zlbu.github.io" ||
+    /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
+    /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
+    /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin);
+  if (!originOk) {
+    return sendJson(req, res, 403, {
+      ok: false,
+      code: "ORIGIN_NOT_ALLOWED",
+      message: "허용되지 않은 곳에서 온 결제 요청입니다."
     });
   }
 
