@@ -1,9 +1,13 @@
-/* 즐부 물건분석 API — GET /api/probe : 외부 연동 상태 진단 (공공데이터 · 대법원) */
+/* 즐부 물건분석 API — GET /api/probe : 외부 연동 상태 진단 (공공데이터 · 대법원)
+ *
+ * Vercel Hobby 플랜의 함수 12개 제한 때문에 api/trades.js 가 ?probe=1 로 넘겨받아 실행한다.
+ * 공개 주소(/api/probe)는 vercel.json 의 rewrite 가 유지한다.
+ */
 
-import { handlePreflight, sendJson } from "./_lib/http.js";
-import { fetchMonth, serviceKey } from "./_lib/rtms.js";
-import { searchCase } from "./_lib/court.js";
-import { todaySeoul, recentMonths } from "./_lib/format.js";
+import { handlePreflight, sendJson } from "./http.js";
+import { fetchMonth, serviceKey } from "./rtms.js";
+import { searchCase } from "./court.js";
+import { todaySeoul, recentMonths } from "./format.js";
 
 export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;

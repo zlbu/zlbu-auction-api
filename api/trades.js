@@ -4,8 +4,14 @@ import { handlePreflight, sendJson } from "./_lib/http.js";
 import { fetchMonth, serviceKey } from "./_lib/rtms.js";
 import { regionByCode } from "./_lib/regions.js";
 import { recentMonths } from "./_lib/format.js";
+import probe from "./_lib/probe.js";
 
 export default async function handler(req, res) {
+  /* /api/probe → vercel.json rewrite 로 ?probe=1 이 붙어 들어온다(Hobby 함수 12개 제한) */
+  if (req.query && (req.query.probe === "1" || req.query.probe === "true")) {
+    return probe(req, res);
+  }
+
   if (handlePreflight(req, res)) return;
 
   const lawdCd = String(req.query?.lawdCd || "").trim();

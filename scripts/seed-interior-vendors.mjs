@@ -4,7 +4,7 @@
  *
  * - 파일이 .gz 면 그대로, 아니면 gzip 으로 압축해 base64 로 감싸 POST 한다.
  * - 서버 주소·관리자 값은 환경변수로 바꿀 수 있다.
- *     INTERIOR_SEED_URL (기본 https://zlbu-auction-api.vercel.app/api/interior-vendor-seed)
+ *     INTERIOR_SEED_URL (기본 https://zlbu-auction-api.vercel.app/api/interior-vendor)
  *     INTERIOR_SEED_TOKEN (기본 zlbu — Vercel 의 SUPPORT_ADMIN_TOKEN 과 같아야 한다)
  */
 
@@ -18,7 +18,7 @@ if (!file) {
   process.exit(1);
 }
 
-const url = process.env.INTERIOR_SEED_URL || "https://zlbu-auction-api.vercel.app/api/interior-vendor-seed";
+const url = process.env.INTERIOR_SEED_URL || "https://zlbu-auction-api.vercel.app/api/interior-vendor";
 const token = process.env.INTERIOR_SEED_TOKEN || "zlbu";
 
 const raw = fs.readFileSync(path.resolve(file));
