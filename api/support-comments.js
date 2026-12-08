@@ -187,6 +187,7 @@ export default async function handler(req, res) {
       !origin ||
       origin === "https://zlbu.github.io" ||
       /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
+      /^https:\/\/appassets\.androidplatform\.net$/i.test(origin) ||
       /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
       /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin);
     if (!originOk) {
