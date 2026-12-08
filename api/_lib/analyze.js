@@ -294,7 +294,7 @@ export async function analyze(input) {
     objNo: courtInfo?.objNo || 0,
     itemCount: courtInfo?.itemCount || 0,
     court: courtInfo?.court || input.court || "",
-    name: aptName || courtInfo?.building || "",
+    name: aptName || courtInfo?.building || courtInfo?.listType || "",
     status: statusText,
     address: {
       road: courtInfo?.road || "",
