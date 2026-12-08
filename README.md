@@ -21,6 +21,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
 | `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
 | `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
+| `GET /api/interior-vendor` | 인테리어 문의 — 물건지 지역·공종에 맞는 업체 **1곳**만 반환 |
 | `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
 
 ### `/api/analyze` 파라미터
@@ -68,6 +69,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `BOOK_KEY` | 권장 | 다운로드 토큰 서명 + PDF 복호화 열쇠. 없으면 저장소에 공개된 기본값(보호 약함) |
 | `GOOGLE_PLAY_SA_B64` | 앱 결제 시 O | 구글 플레이 구매 확인용 서비스 계정 JSON(base64) |
 | `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
+| `INTERIOR_VENDORS_B64` | - | 인테리어 업체DB 비상용. Vercel Blob(`interior/vendors.json`)을 못 읽을 때만 쓴다. 같은 방식(gzip+base64)이다. |
 | `SUPPORT_ADMIN_TOKEN` | - | 응원 댓글 삭제 비밀값. 없으면 `zlbu`(support.html 의 `?admin=zlbu` 화면과 같은 값). |
 | `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
 
@@ -89,6 +91,27 @@ GET /api/loan-agent            → { ok, ready, version, regions, total } 점검
 - `region` 이 없거나 모르는 값이면 `address` 에서 지역을 판독하고, 그래도 못 찾으면 서울/수도권(`fallback:true`).
 - 허용 Origin(즐부 페이지·로컬)이 아닌 브라우저 요청은 403 — 다른 사이트가 명단을 긁어 가지 못합니다.
 - 캐시하지 않습니다(`Cache-Control: no-store`).
+
+### `/api/interior-vendor` — 인테리어 업체 1곳
+
+즐부 허브 「인테리어 문의」 카드가 씁니다. **한 번에 한 곳만** 돌려주고 전체 명단은 내보내지 않습니다.
+
+```
+GET /api/interior-vendor?sido=서울&sigungu=송파구&trade=도배&index=0
+GET /api/interior-vendor?address=서울 송파구 석촌동 12-3&trade=철거&index=2
+GET /api/interior-vendor?address=경기 남양주시 호평동&trade=도배/장판
+GET /api/interior-vendor            → { ok, ready, total, trades, sidos } 점검용(연락처 없음)
+```
+
+응답: `{ ok, query, region, tradeLabel, matchLevel, matchName, matchNote, matchedCount, total, index, order, next, hasMore, vendor:{ key, name, trade, sido, sigungu, address, phone, display, region } }`
+
+- 지역 매칭 순서: ① 시/도 + 시/군/구 + 공종 → ② 시/도 + 공종 → ③ 전국 공종 후보. `matchLevel` 이 1/2/3(4는 공종 자료 없음 → 지역만).
+- `address` 는 `서울특별시 강남구 …`처럼 정식 명칭도 읽습니다. `sido`·`sigungu` 를 직접 줘도 됩니다.
+- `trade` 는 `전체`/빈 값이면 모든 공종. `샤시`·`창호`·`전기`·`배관`·`벽지` 같은 말도 DB 공종으로 옮겨 찾습니다. `도배/장판` 처럼 두 공종을 함께 볼 수 있습니다.
+- `index` 는 후보 수로 감겨 돕니다(업체 바꾸기 = `next`). `exclude=업체명|전화번호,…` 로 이미 본 업체를 건너뛸 수도 있습니다.
+- 명단 보관: Vercel Blob 비공개 스토어의 `interior/vendors.json`(gzip) — 함수가 서버 메모리에 10분 캐시합니다. 저장소에는 전화번호가 있는 DB 를 두지 않습니다.
+- 적재: `node scripts/seed-interior-vendors.mjs <vendors.json.gz>` (헤더 `x-admin-token` = `SUPPORT_ADMIN_TOKEN`). 적재가 끝나면 `api/interior-vendor-seed.js` 는 배포에서 빼는 것을 권합니다.
+- 허용 Origin 이 아닌 브라우저 요청은 403, `Cache-Control: no-store`.
 
 ### `/api/payapp` — 페이앱 결제창 만들기
 
