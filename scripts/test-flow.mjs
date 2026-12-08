@@ -119,21 +119,21 @@ const retUrl = `/api/book-return?o=zlbu20261208120000001&b=${ids.join(",")}&e=${
 
   const res = mockRes();
   await bookReturn(
-    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "wrong", pay_state: "4", price: "16900", mul_no: "1" }),
+    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "wrong", pay_state: "4", price: "9000", mul_no: "1" }),
     res
   );
   check("linkval 이 다르면 토큰을 주지 않는다", /payfail=verify/.test(res.headers.location || ""), res.headers.location);
 
   const resNoEnv = mockRes();
   await bookReturn(
-    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "test-linkval", pay_state: "4", price: "16000", mul_no: "1" }),
+    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "test-linkval", pay_state: "4", price: "8000", mul_no: "1" }),
     resNoEnv
   );
   check("금액이 다르면 토큰을 주지 않는다", /payfail=price/.test(resNoEnv.headers.location || ""), resNoEnv.headers.location);
 
   const resCancel = mockRes();
   await bookReturn(
-    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "test-linkval", pay_state: "9", price: "16900", mul_no: "1" }),
+    req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "test-linkval", pay_state: "9", price: "9000", mul_no: "1" }),
     resCancel
   );
   check("취소된 결제 → 다운로드 없음", /payfail=9/.test(resCancel.headers.location || ""), resCancel.headers.location);
@@ -144,7 +144,7 @@ const retUrl = `/api/book-return?o=zlbu20261208120000001&b=${ids.join(",")}&e=${
       userid: "zlbuzlbu",
       linkval: "test-linkval",
       pay_state: "4",
-      price: "16900",
+      price: "9000",
       mul_no: "20261208123",
       pay_date: "20261208120500",
       pay_type: "1"
@@ -180,8 +180,8 @@ const payapp = (await import("../api/payapp.js")).default;
   await payapp(req("/api/payapp", "POST", { items: ["gyeongmae", "imdae"], phone: "01012345678" }), res);
   const j = JSON.parse(String(res.body));
   const sent = new URLSearchParams(calls[0].body);
-  check("브라우저가 보낸 금액이 아니라 서버가 계산한 16,900원", j.price === 16900, String(j.price));
-  check("페이앱에 보낸 price 도 16,900", sent.get("price") === "16900", sent.get("price"));
+  check("브라우저가 보낸 금액이 아니라 서버가 계산한 9,000원", j.price === 9000, String(j.price));
+  check("페이앱에 보낸 price 도 9,000", sent.get("price") === "9000", sent.get("price"));
   check("상품명", /즐부 전자책 경매근육·임대근육/.test(sent.get("goodname")), sent.get("goodname"));
   check("skip_cstpage=y (결제 후 바로 복귀)", sent.get("skip_cstpage") === "y");
   check("returnurl 이 /api/book-return", /\/api\/book-return\?o=zlbu\d+&b=gyeongmae,imdae&e=\d+&s=[\w-]+/.test(sent.get("returnurl")), sent.get("returnurl"));
@@ -198,7 +198,7 @@ const payapp = (await import("../api/payapp.js")).default;
   await payapp(req("/api/payapp", "POST", { items: "1eok", phone: "01012345678" }), res);
   const j = JSON.parse(String(res.body));
   const sent = new URLSearchParams(calls[calls.length - 1].body);
-  check("1억 근육 단품 12,000원", j.price === 12000, JSON.stringify(j));
+  check("1억 근육 단품 6,000원", j.price === 6000, JSON.stringify(j));
   check("1억 근육 returnurl", /b=1eok/.test(sent.get("returnurl")), sent.get("returnurl"));
 }
 {
