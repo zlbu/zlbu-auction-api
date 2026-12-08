@@ -18,6 +18,8 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `GET /api/property?q=남양주시 호평동 호평파라곤` | 주소/단지명으로 위와 같은 조회 |
 | `GET /api/trades?lawdCd=26350&ym=202611` | 실거래가 원본 확인용 |
 | `GET /api/probe?caseNo=...&court=...` | 외부 연동 진단(공공데이터 키·대법원 접속) |
+| `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
+| `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
 
 ### `/api/analyze` 파라미터
 
@@ -58,8 +60,42 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | 이름 | 필수 | 설명 |
 | --- | --- | --- |
 | `DATA_GO_KR_SERVICE_KEY` | O | 공공데이터포털 '국토교통부_아파트 매매 실거래가 상세 자료' 일반 인증키(Decoding) |
+| `PAYAPP_USERID` | 결제 시 O | 페이앱 판매자 아이디(`zlbuzlbu`) |
+| `PAYAPP_LINKKEY` | - | 페이앱 연동 KEY(웹훅 검증용, 서버에만 보관) |
+| `PAYAPP_LINKVAL` | 웹훅 시 O | 페이앱 연동 VALUE(`/api/payapp-feedback` 이 대조) |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
+
+### `/api/payapp` — 페이앱 결제창 만들기
+
+```
+POST /api/payapp
+Content-Type: application/json
+
+{ "goodname": "즐부 콘텐츠·도구 응원 패스", "price": 10000,
+  "phone": "01012345678", "email": "a@b.c", "method": "card",
+  "memo": "응원", "source": "support" }
+```
+
+| 필드 | 필수 | 설명 |
+| --- | --- | --- |
+| `price` | O | 1,000~1,000,000원 |
+| `phone` | O | 구매자 휴대폰(`01012345678`) — 페이앱 필수값 |
+| `goodname` | - | 기본 `즐부 콘텐츠·도구 응원 패스` |
+| `method` | - | `card`·`kakaopay`·`naverpay`·`tosspay`·`phone`·`rbank`·`smilepay`·`payco` (빈 값이면 판매자 설정 전체) |
+| `email` | - | 영수증 받을 메일 |
+| `ret` | - | 결제 후 돌아갈 주소(`https://zlbu.github.io/zlbu/...` 만 허용) |
+
+응답: `{ ok:true, payurl, qrurl, mul_no, orderId, goodname, price, method }`
+실패: `{ ok:false, code, message }` — 페이앱이 준 사유를 `message` 에 담는다(예: `결제수단이 존재하지 않습니다`).
+
+`GET /api/payapp` 은 키가 서버에 들어왔는지만 알려 주는 점검용이다(비밀값은 내보내지 않음).
+
+### `/api/payapp-feedback` — 결제 결과 웹훅
+
+페이앱이 `application/x-www-form-urlencoded` 로 POST 한다. `linkval`(과 `userid`)이 환경변수와 같을 때만
+로그를 남기고 본문 `SUCCESS` 로 답한다. 다르면 403 `FORBIDDEN`. DB 는 두지 않으므로 매출·정산의 원본은
+페이앱 판매자 관리 사이트의 거래내역이다. 로그는 Vercel → Logs 에서 `[payapp-feedback]` 로 찾는다.
 
 ## 동작 메모
 

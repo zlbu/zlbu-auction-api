@@ -1,0 +1,232 @@
+/* 즐부 허브 — 페이앱 결제 링크 생성 API
+ *
+ *   POST /api/payapp
+ *   { goodname?: "즐부 콘텐츠·도구 응원 패스", price: 10000, phone: "01012345678",
+ *     email?: "a@b.c", method?: "card" | "naverpay" | "kakaopay" | ..., memo?: "...",
+ *     ret?: "https://zlbu.github.io/zlbu/support.html?paid=1" }
+ *
+ *   응답: { ok:true, payurl, qrurl, mul_no, orderId }
+ *         { ok:false, code, message }  (페이앱이 거절한 사유를 그대로 message 에 담는다)
+ *
+ *   GET /api/payapp  → 설정 점검(키가 서버에 있는지만 알려 준다. 값은 절대 내보내지 않는다)
+ *
+ * 페이앱 규칙: payrequest 는 userid·goodname·price·recvphone 만 있으면 결제창이 만들어진다.
+ * linkkey/linkval 은 웹훅(/api/payapp-feedback) 검증에만 쓴다. 키는 Vercel 환경변수에만 둔다.
+ */
+
+import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
+
+const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
+const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
+const DEFAULT_RETURN = "https://zlbu.github.io/zlbu/support.html?paid=1";
+const DEFAULT_GOODNAME = "즐부 콘텐츠·도구 응원 패스";
+
+const MIN_PRICE = 1000;      // 페이앱 최소 결제금액
+const MAX_PRICE = 1000000;   // 실수로 큰 금액이 나가지 않도록 서버에서 막는다
+
+/* openpaytype 허용값 — 페이앱 판매자 설정에 없는 수단은 페이앱이 state=0 으로 거절한다. */
+const METHODS = new Map([
+  ["", ""],
+  ["card", "card"],
+  ["kakaopay", "kakaopay"],
+  ["naverpay", "naverpay"],
+  ["tosspay", "tosspay"],
+  ["phone", "phone"],
+  ["rbank", "rbank"],
+  ["smilepay", "smilepay"],
+  ["payco", "payco"]
+]);
+
+function digits(s) {
+  return String(s || "").replace(/[^\d]/g, "");
+}
+
+function cleanText(s, max) {
+  return String(s || "")
+    .replace(/[<>]/g, "")
+    .replace(/https?:\/\//gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function parseBody(req) {
+  const b = req.body;
+  if (!b) return {};
+  if (typeof b === "string") {
+    try {
+      return JSON.parse(b);
+    } catch (e) {
+      return Object.fromEntries(new URLSearchParams(b));
+    }
+  }
+  return b;
+}
+
+function orderId() {
+  const d = new Date();
+  const p = (n, w = 2) => String(n).padStart(w, "0");
+  const stamp =
+    d.getUTCFullYear() +
+    p(d.getUTCMonth() + 1) +
+    p(d.getUTCDate()) +
+    p(d.getUTCHours()) +
+    p(d.getUTCMinutes()) +
+    p(d.getUTCSeconds());
+  return "zlbu" + stamp + p(Math.floor(Math.random() * 10000), 4);
+}
+
+/* 페이앱이 돌려주는 URL-encoded 응답(state=1&payurl=...)을 객체로 바꾼다. */
+function parsePayapp(text) {
+  const out = {};
+  for (const [k, va] of new URLSearchParams(text)) {
+    if (!(k in out)) out[k] = va;
+  }
+  return out;
+}
+
+function koreanError(parsed) {
+  const msg = (parsed.errorMessage || "").trim();
+  const code = parsed.errno || parsed.errorCode || "";
+  if (msg) return msg;
+  switch (String(code)) {
+    case "70020":
+      return "결제수단이 판매자 설정에 없습니다.";
+    case "70010":
+      return "요청 값이 올바르지 않습니다.";
+    default:
+      return "페이앱이 결제 요청을 거절했습니다.";
+  }
+}
+
+export default async function handler(req, res) {
+  if (handlePreflight(req, res)) return;
+
+  const userid = String(process.env.PAYAPP_USERID || "").trim();
+  const hasLinkval = !!String(process.env.PAYAPP_LINKVAL || "").trim();
+
+  /* 설정 점검용 — 비밀값은 내보내지 않는다. */
+  if (req.method === "GET") {
+    return sendJson(req, res, 200, {
+      ok: true,
+      service: "zelbu-payapp",
+      userid: userid || null,
+      ready: !!userid,
+      webhookVerify: hasLinkval,
+      feedbackurl: FEEDBACK_URL,
+      methods: ["card", "naverpay", "kakaopay", "tosspay", "phone", "rbank"],
+      minPrice: MIN_PRICE,
+      maxPrice: MAX_PRICE
+    });
+  }
+
+  if (req.method !== "POST") {
+    return sendJson(req, res, 405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "POST 로 보내 주세요." });
+  }
+
+  if (!userid) {
+    return sendJson(req, res, 503, {
+      ok: false,
+      code: "NO_KEY",
+      message: "PAYAPP_USERID 환경변수가 설정되지 않았습니다."
+    });
+  }
+
+  const body = parseBody(req);
+
+  const price = Number(digits(body.price));
+  if (!Number.isFinite(price) || price < MIN_PRICE || price > MAX_PRICE) {
+    return sendJson(req, res, 400, {
+      ok: false,
+      code: "PRICE_INVALID",
+      message: `금액은 ${MIN_PRICE.toLocaleString("ko-KR")}원부터 ${MAX_PRICE.toLocaleString("ko-KR")}원까지 보낼 수 있습니다.`
+    });
+  }
+
+  const phone = digits(body.phone);
+  if (!/^01[016789]\d{7,8}$/.test(phone)) {
+    return sendJson(req, res, 400, {
+      ok: false,
+      code: "PHONE_INVALID",
+      message: "페이앱 결제에는 구매자 휴대폰 번호가 필요합니다. 01012345678 형식으로 넣어 주세요."
+    });
+  }
+
+  const goodname = cleanText(body.goodname, 60) || DEFAULT_GOODNAME;
+
+  const methodRaw = String(body.method || "").trim().toLowerCase();
+  if (!METHODS.has(methodRaw)) {
+    return sendJson(req, res, 400, {
+      ok: false,
+      code: "METHOD_INVALID",
+      message: "지원하지 않는 결제수단입니다."
+    });
+  }
+  const openpaytype = METHODS.get(methodRaw);
+
+  /* 돌아올 주소는 즐부 페이지로만 제한한다(열린 리다이렉트 방지). */
+  let returnurl = DEFAULT_RETURN;
+  const ret = String(body.ret || "").trim();
+  if (ret && /^https:\/\/zlbu\.github\.io\/zlbu\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
+
+  const oid = orderId();
+  const params = new URLSearchParams();
+  params.set("cmd", "payrequest");
+  params.set("userid", userid);
+  params.set("goodname", goodname);
+  params.set("price", String(price));
+  params.set("recvphone", phone);
+  params.set("var1", oid);
+  params.set("var2", cleanText(body.source, 20) || "hub");
+  params.set("smsuse", "n");               // 결제 요청 문자는 보내지 않는다
+  params.set("feedbackurl", FEEDBACK_URL);
+  params.set("returnurl", returnurl);
+  params.set("skip_cstpage", "n");          // 결제 후 매출전표를 보여 준다(영수증 확인용)
+  if (openpaytype) params.set("openpaytype", openpaytype);
+
+  const email = cleanText(body.email, 80);
+  if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) params.set("recvemail", email);
+
+  const memo = cleanText(body.memo, 80);
+  if (memo) params.set("memo", memo);
+
+  let upstream;
+  try {
+    upstream = await fetchText(
+      PAYAPP_ENDPOINT,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+        body: params.toString()
+      },
+      25000
+    );
+  } catch (e) {
+    return sendJson(req, res, 502, {
+      ok: false,
+      code: "PAYAPP_UNREACHABLE",
+      message: "페이앱 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+    });
+  }
+
+  const parsed = parsePayapp(upstream.text || "");
+
+  if (String(parsed.state) !== "1" || !parsed.payurl) {
+    return sendJson(req, res, 502, {
+      ok: false,
+      code: "PAYAPP_" + (parsed.errno || parsed.errorCode || "ERROR"),
+      message: koreanError(parsed)
+    });
+  }
+
+  return sendJson(req, res, 200, {
+    ok: true,
+    payurl: parsed.payurl,
+    qrurl: parsed.qrurl || "",
+    mul_no: parsed.mul_no || "",
+    orderId: oid,
+    goodname,
+    price,
+    method: openpaytype || "all"
+  });
+}
