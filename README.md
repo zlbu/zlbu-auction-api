@@ -20,6 +20,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `GET /api/probe?caseNo=...&court=...` | 외부 연동 진단(공공데이터 키·대법원 접속) |
 | `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
 | `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
+| `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
 
 ### `/api/analyze` 파라미터
 
@@ -64,6 +65,8 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `PAYAPP_LINKKEY` | - | 페이앱 연동 KEY(웹훅 검증용, 서버에만 보관) |
 | `PAYAPP_LINKVAL` | 웹훅 시 O | 페이앱 연동 VALUE(`/api/payapp-feedback` 이 대조) |
 | `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
+| `SUPPORT_ADMIN_TOKEN` | - | 응원 댓글 삭제 비밀값. 없으면 `zlbu`(support.html 의 `?admin=zlbu` 화면과 같은 값). |
+| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
 
@@ -114,6 +117,20 @@ Content-Type: application/json
 페이앱이 `application/x-www-form-urlencoded` 로 POST 한다. `linkval`(과 `userid`)이 환경변수와 같을 때만
 로그를 남기고 본문 `SUCCESS` 로 답한다. 다르면 403 `FORBIDDEN`. DB 는 두지 않으므로 매출·정산의 원본은
 페이앱 판매자 관리 사이트의 거래내역이다. 로그는 Vercel → Logs 에서 `[payapp-feedback]` 로 찾는다.
+
+### `/api/support-comments` — 응원 댓글(방명록)
+
+```
+GET    /api/support-comments?limit=30
+POST   /api/support-comments   { "name": "닉네임", "amount": 10000, "message": "응원 한 마디" }
+DELETE /api/support-comments?id=c...    헤더 x-admin-token: <SUPPORT_ADMIN_TOKEN>
+```
+
+- 저장소는 **Vercel Blob** 비공개 스토어(`zlbu-support`, icn1)의 `support/comments.json` 한 파일이다.
+  매번 읽어 고쳐 쓰되 `ifMatch`(ETag)로 동시 저장을 조정하고, 실패하면 한 번 다시 읽어 합친다. 최근 300개만 남긴다.
+- `amount` 는 0(응원만) 또는 1,000~1,000,000원. 화면에서는 닉네임 옆 금색 배지로 보여 준다.
+- 빈 메시지 거절, 닉네임 20자·메시지 300자 제한, 꺾쇠괄호 제거, 같은 IP 15초 쿨다운, 허니팟(`hp`) 칸.
+- 삭제 비밀값은 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`). 응답·오류는 `{ ok, code, message }` 형식.
 
 ## 동작 메모
 
