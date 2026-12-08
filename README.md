@@ -21,6 +21,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
 | `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
 | `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
+| `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
 
 ### `/api/analyze` 파라미터
 
@@ -64,6 +65,8 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `PAYAPP_USERID` | 결제 시 O | 페이앱 판매자 아이디(`zlbuzlbu`) |
 | `PAYAPP_LINKKEY` | - | 페이앱 연동 KEY(웹훅 검증용, 서버에만 보관) |
 | `PAYAPP_LINKVAL` | 웹훅 시 O | 페이앱 연동 VALUE(`/api/payapp-feedback` 이 대조) |
+| `BOOK_KEY` | 권장 | 다운로드 토큰 서명 + PDF 복호화 열쇠. 없으면 저장소에 공개된 기본값(보호 약함) |
+| `GOOGLE_PLAY_SA_B64` | 앱 결제 시 O | 구글 플레이 구매 확인용 서비스 계정 JSON(base64) |
 | `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
 | `SUPPORT_ADMIN_TOKEN` | - | 응원 댓글 삭제 비밀값. 없으면 `zlbu`(support.html 의 `?admin=zlbu` 화면과 같은 값). |
 | `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
@@ -131,6 +134,34 @@ DELETE /api/support-comments?id=c...    헤더 x-admin-token: <SUPPORT_ADMIN_TOK
 - `amount` 는 0(응원만) 또는 1,000~1,000,000원. 화면에서는 닉네임 옆 금색 배지로 보여 준다.
 - 빈 메시지 거절, 닉네임 20자·메시지 300자 제한, 꺾쇠괄호 제거, 같은 IP 15초 쿨다운, 허니팟(`hp`) 칸.
 - 삭제 비밀값은 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`). 응답·오류는 `{ ok, code, message }` 형식.
+
+### `/api/book-return` · `/api/book-download` — 전자책 결제 직후 PDF 내려받기
+
+즐부 허브 `books.html` 의 카드·간편결제(페이앱)가 쓰는 흐름입니다.
+
+```
+books.html  ──POST /api/payapp { items:["gyeongmae","imdae"], phone }──▶ 결제창(payurl)
+   ▲                                                                        │ 결제
+   │                                             ┌──────────────────────────┘
+   │                       POST /api/book-return (페이앱이 결제정보 전달)
+   │                                             │ userid·linkval·금액·pay_state=4 확인
+   └────────── books.html?paid=1&t=<토큰>&b=… ◀──┘ 302 + 다운로드 토큰(30일)
+                    │
+                    └─GET /api/book-download?t=<토큰>&i=gyeongmae ─▶ PDF
+```
+
+| 경로 | 설명 |
+| --- | --- |
+| `POST /api/payapp` `{ items:[…] }` | 금액·상품명·돌아올 주소를 **서버가** 정한다(브라우저가 보낸 금액은 무시). `skip_cstpage=y` 로 결제 직후 복귀 |
+| `GET/POST /api/book-return?o=&b=&e=&s=` | 페이앱 returnurl. 서명 확인 → `linkval`·`userid`·`linkkey`·금액·`pay_state` 확인 → 토큰 발급 후 화면으로 302 |
+| `GET /api/book-download?t=&i=` | 토큰에 담긴 책만 PDF 로 스트리밍. 토큰 없음·만료·주문 밖의 책은 403 |
+| `GET /api/book-download?t=&info=1` | 그 토큰의 주문 내용(책 목록·만료일) |
+| `POST /api/book-grant` `{sku, token}` | 구글 플레이 인앱결제 확인(서비스 계정) 후 다운로드 토큰 — `GOOGLE_PLAY_SA_B64` 필요 |
+
+- 판매 목록·가격은 `api/_lib/books.js` 한 곳에 있습니다. 경매근육 10,000 · 임대근육 12,000 · 세트 16,900 · 아무것도 아닌 암 10,000 · 1억 근육 12,000.
+- PDF 는 저장소에 **암호문**(`private/books/*.enc`, AES-256-GCM)으로만 두고, 결제가 확인된 요청에만 풀어서 보냅니다. 파일을 다시 잠글 때는 `node scripts/build-book-blobs.mjs <pdf폴더>`.
+- 토큰·파일 열쇠는 환경변수 `BOOK_KEY` 로 만듭니다. **없으면 저장소에 공개된 기본값**을 쓰므로, 운영에서는 `BOOK_KEY` 를 넣고 블롭을 다시 만드세요(키를 바꾸면 예전 블롭은 풀리지 않습니다).
+- 흐름 전체는 서버 없이 검증할 수 있습니다: `node scripts/test-flow.mjs <pdf폴더>` (40개 확인).
 
 ## 동작 메모
 

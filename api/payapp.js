@@ -5,6 +5,10 @@
  *     email?: "a@b.c", method?: "card" | "naverpay" | "kakaopay" | ..., memo?: "...",
  *     ret?: "https://zlbu.github.io/zlbu/support.html?paid=1" }
  *
+ *   전자책(items)은 금액을 서버가 계산하고, 결제 뒤 바로 PDF 를 받을 수 있도록
+ *   서명된 returnurl(/api/book-return)을 붙여 결제창을 만든다.
+ *   { items: ["gyeongmae", "imdae"] }  또는  { items: "gyeongmae,imdae" }
+ *
  *   응답: { ok:true, payurl, qrurl, mul_no, orderId }
  *         { ok:false, code, message }  (페이앱이 거절한 사유를 그대로 message 에 담는다)
  *
@@ -15,6 +19,7 @@
  */
 
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
+import { API_BASE, normalizeItems, priceFor, signReturn } from "./_lib/books.js";
 
 const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
 const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
@@ -150,7 +155,17 @@ export default async function handler(req, res) {
 
   const body = parseBody(req);
 
-  const price = Number(digits(body.price));
+  /* 전자책 주문 — 금액·상품명·돌아올 주소를 서버가 정한다. */
+  const items = normalizeItems(body.items || body.item);
+  if ((body.items || body.item) && !items) {
+    return sendJson(req, res, 400, {
+      ok: false,
+      code: "ITEM_UNKNOWN",
+      message: "판매하지 않는 상품이 섞여 있습니다."
+    });
+  }
+
+  const price = items ? priceFor(items).total : Number(digits(body.price));
   if (!Number.isFinite(price) || price < MIN_PRICE || price > MAX_PRICE) {
     return sendJson(req, res, 400, {
       ok: false,
@@ -168,7 +183,9 @@ export default async function handler(req, res) {
     });
   }
 
-  const goodname = cleanText(body.goodname, 60) || DEFAULT_GOODNAME;
+  const goodname = items
+    ? ("즐부 전자책 " + priceFor(items).titles.join("·")).slice(0, 60)
+    : cleanText(body.goodname, 60) || DEFAULT_GOODNAME;
 
   const methodRaw = String(body.method || "").trim().toLowerCase();
   if (!METHODS.has(methodRaw)) {
@@ -180,12 +197,20 @@ export default async function handler(req, res) {
   }
   const openpaytype = METHODS.get(methodRaw);
 
-  /* 돌아올 주소는 즐부 페이지로만 제한한다(열린 리다이렉트 방지). */
-  let returnurl = DEFAULT_RETURN;
-  const ret = String(body.ret || "").trim();
-  if (ret && /^https:\/\/zlbu\.github\.io\/zlbu\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
-
+  /* 돌아올 주소는 즐부 페이지로만 제한한다(열린 리다이렉트 방지).
+     전자책은 /api/book-return 으로 돌려보내야 결제 확인 + 다운로드 토큰 발급이 된다. */
   const oid = orderId();
+  let returnurl = DEFAULT_RETURN;
+  if (items) {
+    const signed = signReturn(oid, items);
+    returnurl =
+      `${API_BASE}/api/book-return?o=${encodeURIComponent(oid)}` +
+      `&b=${items.join(",")}&e=${signed.exp}&s=${signed.sig}`;
+  } else {
+    const ret = String(body.ret || "").trim();
+    if (ret && /^https:\/\/zlbu\.github\.io\/zlbu\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
+  }
+
   const params = new URLSearchParams();
   params.set("cmd", "payrequest");
   params.set("userid", userid);
@@ -193,11 +218,18 @@ export default async function handler(req, res) {
   params.set("price", String(price));
   params.set("recvphone", phone);
   params.set("var1", oid);
-  params.set("var2", cleanText(body.source, 20) || "hub");
+  params.set("var2", items ? "books:" + items.join(",").slice(0, 40) : cleanText(body.source, 20) || "hub");
   params.set("smsuse", "n");               // 결제 요청 문자는 보내지 않는다
   params.set("feedbackurl", FEEDBACK_URL);
   params.set("returnurl", returnurl);
-  params.set("skip_cstpage", "n");          // 결제 후 매출전표를 보여 준다(영수증 확인용)
+  if (items) {
+    /* 결제가 끝나면 매출전표 없이 바로 returnurl 로 결제 정보를 POST 한다 —
+       그 정보를 /api/book-return 이 검증해 그 자리에서 PDF 다운로드를 연다. */
+    params.set("skip_cstpage", "y");
+    params.set("checkretry", "y");
+  } else {
+    params.set("skip_cstpage", "n");        // 결제 후 매출전표를 보여 준다(영수증 확인용)
+  }
   if (openpaytype) params.set("openpaytype", openpaytype);
 
   const email = cleanText(body.email, 80);
@@ -243,6 +275,7 @@ export default async function handler(req, res) {
     orderId: oid,
     goodname,
     price,
+    items: items || undefined,
     method: openpaytype || "all"
   });
 }

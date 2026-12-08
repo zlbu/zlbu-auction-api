@@ -1,0 +1,34 @@
+{
+  "gyeongmae": {
+    "title": "경매근육",
+    "pages": 261,
+    "bytes": 9425393,
+    "blob": "gyeongmae.pdf.enc",
+    "blobBytes": 9425421,
+    "sha256": "d197c1b42294667182a09db186dc69f7b329e6ecdd00df74011abe29ac3af296"
+  },
+  "imdae": {
+    "title": "임대근육",
+    "pages": 244,
+    "bytes": 3006405,
+    "blob": "imdae.pdf.enc",
+    "blobBytes": 3006433,
+    "sha256": "7fa9c3538ecd71dc54810bbaa699a8b360589a13aacb6cf486237590935d043b"
+  },
+  "am": {
+    "title": "아무것도 아닌 암(앎)",
+    "pages": 361,
+    "bytes": 15802315,
+    "blob": "am.pdf.enc",
+    "blobBytes": 15802343,
+    "sha256": "d9d4b729686035ef3d724eadab5798ca50a34d516501960df4c7876ce4b0cc51"
+  },
+  "1eok": {
+    "title": "1억 근육",
+    "pages": 296,
+    "bytes": 7945850,
+    "blob": "1eok.pdf.enc",
+    "blobBytes": 7945878,
+    "sha256": "d6445afd9df76fa7dea272524857c9ea35fa80d1280d622d75dfcd8c09f623b0"
+  }
+}

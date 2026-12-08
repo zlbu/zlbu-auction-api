@@ -4,6 +4,10 @@
   "functions": {
     "api/*.js": {
       "maxDuration": 60
+    },
+    "api/book-download.js": {
+      "maxDuration": 60,
+      "includeFiles": "private/books/**"
     }
   }
 }

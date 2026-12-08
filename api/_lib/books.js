@@ -1,0 +1,184 @@
+/* 즐부 전자책 — 상품 목록·가격 계산·다운로드 토큰·암호화 유틸
+ *
+ * 이 파일 하나가 "무엇을 얼마에 파는가"의 원본입니다. 화면(books.html)과
+ * 서버(/api/payapp, /api/book-return, /api/book-download)가 같은 값을 봅니다.
+ *   - 가격은 절대 브라우저가 보낸 값을 믿지 않고 여기서 다시 계산합니다.
+ *   - PDF 는 private/books/*.enc 로 암호화해 두고, 결제가 확인된 토큰에만 풀어 줍니다.
+ */
+
+import crypto from "node:crypto";
+import path from "node:path";
+
+export const SITE = "https://zlbu.github.io/zlbu";
+export const API_BASE = "https://zlbu-auction-api.vercel.app";
+export const TOKEN_DAYS = 30;
+
+/* 판매 상품 — id 는 books.html 의 PRODUCTS[].id 와 같아야 합니다. */
+export const BOOKS = {
+  gyeongmae: { title: "경매근육", price: 10000, file: "gyeongmae.pdf.enc", pages: 261 },
+  imdae: { title: "임대근육", price: 12000, file: "imdae.pdf.enc", pages: 244 },
+  am: { title: "아무것도 아닌 암(앎)", price: 10000, file: "am.pdf.enc", pages: 361 },
+  "1eok": { title: "1억 근육", price: 12000, file: "1eok.pdf.enc", pages: 296 }
+};
+
+/* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */
+const SET_PRICE = 16900;
+const SET_MEMBERS = ["gyeongmae", "imdae"];
+
+export function isBook(id) {
+  return Object.prototype.hasOwnProperty.call(BOOKS, id) && id !== "set";
+}
+
+/** books.html 이 보낸 items 를 검증한다. 모르는 id 가 하나라도 있으면 null. */
+export function normalizeItems(raw) {
+  let list = raw;
+  if (typeof list === "string") list = list.split(/[,+\s]+/);
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const v of list) {
+    const id = String(v || "").trim().toLowerCase();
+    if (!id) continue;
+    if (id === "set") {
+      for (const m of SET_MEMBERS) if (!out.includes(m)) out.push(m);
+      continue;
+    }
+    if (!isBook(id)) return null;
+    if (!out.includes(id)) out.push(id);
+  }
+  return out.length ? out : null;
+}
+
+/** 금액 계산 — 세트(경매+임대)를 함께 담으면 16,900원. */
+export function priceFor(ids) {
+  const list = (ids || []).filter(isBook);
+  let sum = 0;
+  for (const id of list) sum += BOOKS[id].price;
+  let discount = 0;
+  if (list.includes("gyeongmae") && list.includes("imdae")) {
+    discount = SET_PRICE - (BOOKS.gyeongmae.price + BOOKS.imdae.price);
+  }
+  return {
+    total: sum + discount,
+    sum,
+    discount,
+    titles: list.map((id) => BOOKS[id].title)
+  };
+}
+
+/* ---------------------------------------------------------------
+ * 비밀값 — Vercel 환경변수에만 둔다.
+ *   BOOK_KEY  : 다운로드 토큰 서명 + PDF 복호화 열쇠(권장)
+ *   PAYAPP_LINKVAL : 페이앱 웹훅 검증값(이미 설정돼 있음)
+ * BOOK_KEY 가 없으면 아래 기본값으로 동작한다. 기본값은 저장소에 그대로 보이므로
+ * "토큰 없이는 못 받는다"까지는 지켜지지만, 저장소를 뜯어보는 사람은 우회할 수 있다.
+ * BOOK_KEY 를 넣은 뒤에는 scripts/build-book-blobs.mjs 를 다시 돌려 PDF 를 다시 잠근다.
+ * ------------------------------------------------------------- */
+const DEFAULT_KEY = "zlbu-books-2026-12-fallback";
+
+function masterSecret() {
+  return String(process.env.BOOK_KEY || "").trim() || DEFAULT_KEY;
+}
+
+export function keyIsCustom() {
+  return !!String(process.env.BOOK_KEY || "").trim();
+}
+
+function hmac(data, key) {
+  return crypto.createHmac("sha256", key).update(data, "utf8").digest();
+}
+
+function b64url(buf) {
+  return Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function unb64url(s) {
+  const t = String(s || "").replace(/-/g, "+").replace(/_/g, "/");
+  return Buffer.from(t, "base64");
+}
+
+/* PDF 암호화 열쇠는 토큰 서명 열쇠와 분리한다(하나가 새도 다른 하나는 그대로). */
+export function fileKey() {
+  return hmac("zlbu-books-file-v1", masterSecret());
+}
+
+/* ---------------------------------------------------------------
+ * 다운로드 토큰 — { o: 주문번호, b: [책 id], m: 페이앱 결제번호, p: 금액,
+ *                   d: 승인일시, x: 만료(epoch초) }
+ * ------------------------------------------------------------- */
+export function signToken(payload, days = TOKEN_DAYS) {
+  const body = { v: 1, ...payload };
+  if (!body.x) body.x = Math.floor(Date.now() / 1000) + days * 86400;
+  const data = b64url(JSON.stringify(body));
+  const sig = b64url(hmac(data, masterSecret()));
+  return data + "." + sig;
+}
+
+export function readToken(token) {
+  const [data, sig] = String(token || "").split(".");
+  if (!data || !sig) return null;
+  const expect = b64url(hmac(data, masterSecret()));
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  let body = null;
+  try {
+    body = JSON.parse(unb64url(data).toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!body || body.v !== 1) return null;
+  if (!Array.isArray(body.b) || !body.b.length) return null;
+  if (!Number.isFinite(body.x) || body.x < Math.floor(Date.now() / 1000)) return null;
+  return body;
+}
+
+/* ---------------------------------------------------------------
+ * 돌아올 주소 서명 — 페이앱 returnurl 에 실어 보내는 주문·책 목록을
+ * 사용자가 고치지 못하게 한다.
+ * ------------------------------------------------------------- */
+export function signReturn(orderId, ids, ttlSec = 3 * 3600) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSec;
+  const data = [orderId, ids.join(","), String(exp)].join("|");
+  return { exp, sig: b64url(hmac("ret|" + data, masterSecret())) };
+}
+
+export function readReturn(orderId, ids, exp, sig) {
+  if (!orderId || !ids || !exp || !sig) return false;
+  if (Number(exp) < Math.floor(Date.now() / 1000)) return false;
+  const data = [orderId, ids.join(","), String(exp)].join("|");
+  const expect = b64url(hmac("ret|" + data, masterSecret()));
+  const a = Buffer.from(String(sig));
+  const b = Buffer.from(expect);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/* ---------------------------------------------------------------
+ * 암호화된 PDF — AES-256-GCM. 파일 머리에 IV(12) + 인증태그(16) 를 붙인다.
+ * ------------------------------------------------------------- */
+export function encryptBuffer(buf, key = fileKey()) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const body = Buffer.concat([cipher.update(buf), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), body]);
+}
+
+export function decryptBuffer(buf, key = fileKey()) {
+  if (!buf || buf.length < 30) throw new Error("blob too small");
+  const iv = buf.subarray(0, 12);
+  const tag = buf.subarray(12, 28);
+  const body = buf.subarray(28);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(body), decipher.final()]);
+}
+
+export function blobPath(file) {
+  return path.join(process.cwd(), "private", "books", file);
+}
+
+/** 내려받기 파일 이름 — 한글은 RFC 5987 로 보낸다. */
+export function contentDisposition(title) {
+  const ascii = "zlbu-book.pdf";
+  const utf8 = encodeURIComponent(`즐부_${title}.pdf`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
