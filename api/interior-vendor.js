@@ -4,6 +4,8 @@
  *   GET /api/interior-vendor?address=서울 송파구 석촌동 12-3&trade=철거&index=2
  *   GET /api/interior-vendor                     → 준비 상태(업체 연락처는 내보내지 않는다)
  *
+ * 이 함수는 읽기 전용이다. 업체DB 적재는 api/_lib/interior-seed.js 참고.
+ *
  *   응답: { ok, query, region, matchLevel, matchedCount, total, index, order, next,
  *           hasMore, vendor:{ key, name, trade, sido, sigungu, address, phone, display } }
  *
@@ -12,67 +14,14 @@
  * 명단은 Vercel Blob 비공개 스토어(interior/vendors.json)에만 있고 저장소에는 없다.
  */
 
-import { put, head } from "@vercel/blob";
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import {
-  BLOB_PATH,
   loadInteriorData,
   normalizeSido,
   normalizeSigungu,
   parseAddress,
-  pickPool,
-  resolveTrades
+  pickPool
 } from "./_lib/interior-data.js";
-
-const MAX_SEED_BYTES = 3 * 1024 * 1024;
-
-/* 업체DB 적재(관리자 전용) — 전화번호가 든 자료라 저장소에 두지 않고 Blob 에만 올린다.
-   POST /api/interior-vendor  헤더 x-admin-token, 본문 { b64: gzip+base64 }
-   적재가 끝나면 이 경로를 지워도 조회는 그대로 동작한다. */
-async function seed(req, res) {
-  const token = String(req.headers["x-admin-token"] || "");
-  const want = String(process.env.SUPPORT_ADMIN_TOKEN || "zlbu");
-  if (token !== want) {
-    return sendJson(req, res, 403, { ok: false, code: "FORBIDDEN", message: "관리자 값이 맞지 않습니다." });
-  }
-
-  let body = req.body;
-  if (typeof body === "string") {
-    try { body = JSON.parse(body); } catch (e) { body = {}; }
-  }
-  const b64 = String((body && body.b64) || "").trim();
-  if (!b64) {
-    return sendJson(req, res, 400, { ok: false, code: "NO_PAYLOAD", message: "b64 값이 필요합니다." });
-  }
-
-  let buf;
-  try {
-    buf = Buffer.from(b64, "base64");
-  } catch (e) {
-    return sendJson(req, res, 400, { ok: false, code: "BAD_PAYLOAD", message: "base64 를 읽지 못했습니다." });
-  }
-  if (!buf.length || buf.length > MAX_SEED_BYTES) {
-    return sendJson(req, res, 413, { ok: false, code: "TOO_LARGE", message: "본문 크기를 확인해 주세요." });
-  }
-
-  try {
-    const blob = await put(BLOB_PATH, buf, {
-      access: "private",
-      contentType: "application/gzip",
-      addRandomSuffix: false,
-      allowOverwrite: true
-    });
-    return sendJson(req, res, 200, {
-      ok: true,
-      path: blob.pathname,
-      bytes: buf.length,
-      uploadedAt: blob.uploadedAt || new Date().toISOString()
-    });
-  } catch (err) {
-    console.error("[interior-vendor] seed failed:", err && (err.name + ": " + err.message));
-    return sendJson(req, res, 500, { ok: false, code: "PUT_FAILED", message: "저장에 실패했습니다." });
-  }
-}
 
 function displayPhone(phone) {
   const raw = String(phone || "").replace(/\s+/g, "");
@@ -106,8 +55,8 @@ const LEVEL_NAME = { 1: "시·군·구", 2: "시/도", 3: "전국", 4: "지역" 
 export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;
 
-  if (req.method === "POST") return seed(req, res);
-
+  /* 업체DB 적재(POST)는 api/_lib/interior-seed.js 에 있고 배포에서는 빠져 있다 —
+     공개 쓰기 경로를 남기지 않는다. 데이터를 새로 올릴 때만 그 파일을 잠깐 물린다. */
   if (req.method !== "GET") {
     return sendJson(req, res, 405, { ok: false, code: "METHOD_NOT_ALLOWED", message: "GET 으로 불러 주세요." });
   }
@@ -130,16 +79,6 @@ export default async function handler(req, res) {
   }
 
   const q = req.query || {};
-
-  /* 적재 상태 점검(관리자 전용) — 파일 크기만 알려 준다. */
-  if (String(q.status || "") === "1" && String(req.headers["x-admin-token"] || "") === String(process.env.SUPPORT_ADMIN_TOKEN || "zlbu")) {
-    try {
-      const info = await head(BLOB_PATH);
-      return sendJson(req, res, 200, { ok: true, path: BLOB_PATH, exists: true, size: info && info.size, uploadedAt: info && info.uploadedAt });
-    } catch (err) {
-      return sendJson(req, res, 200, { ok: true, path: BLOB_PATH, exists: false });
-    }
-  }
 
   const address = String(q.address || "").trim();
   const parsed = address ? parseAddress(address) : { sido: "", sigungu: "" };

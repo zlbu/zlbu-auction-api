@@ -22,7 +22,6 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
 | `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
 | `GET /api/interior-vendor` | 인테리어 문의 — 물건지 지역·공종에 맞는 업체 **1곳**만 반환 |
-| `POST /api/interior-vendor` | 인테리어 업체DB 적재(관리자 전용, `x-admin-token`) |
 | `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
 
 ### `/api/analyze` 파라미터
@@ -111,7 +110,7 @@ GET /api/interior-vendor            → { ok, ready, total, trades, sidos } 점�
 - `trade` 는 `전체`/빈 값이면 모든 공종. `샤시`·`창호`·`전기`·`배관`·`벽지` 같은 말도 DB 공종으로 옮겨 찾습니다. `도배/장판` 처럼 두 공종을 함께 볼 수 있습니다.
 - `index` 는 후보 수로 감겨 돕니다(업체 바꾸기 = `next`). `exclude=업체명|전화번호,…` 로 이미 본 업체를 건너뛸 수도 있습니다.
 - 명단 보관: Vercel Blob 비공개 스토어의 `interior/vendors.json`(gzip) — 함수가 서버 메모리에 10분 캐시합니다. 저장소에는 전화번호가 있는 DB 를 두지 않습니다.
-- 적재: `node scripts/seed-interior-vendors.mjs <vendors.json.gz>` — `POST /api/interior-vendor` 에 `x-admin-token`(= `SUPPORT_ADMIN_TOKEN`, 기본 `zlbu`)을 붙여 gzip+base64 본문을 보냅니다. 적재 상태는 `GET /api/interior-vendor?status=1` 로 확인합니다.
+- 적재: 함수는 **읽기 전용**입니다. 데이터를 새로 올릴 때만 `api/_lib/interior-seed.js` 의 `seed()` 를 `api/interior-vendor.js` 에 잠깐 물려 배포하고 `node scripts/seed-interior-vendors.mjs <vendors.json.gz>` 를 실행한 뒤 다시 뺍니다(공개 쓰기 경로를 남기지 않음).
 - 허용 Origin 이 아닌 브라우저 요청은 403, `Cache-Control: no-store`.
 
 ### `/api/payapp` — 페이앱 결제창 만들기
