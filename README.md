@@ -63,8 +63,26 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `PAYAPP_USERID` | 결제 시 O | 페이앱 판매자 아이디(`zlbuzlbu`) |
 | `PAYAPP_LINKKEY` | - | 페이앱 연동 KEY(웹훅 검증용, 서버에만 보관) |
 | `PAYAPP_LINKVAL` | 웹훅 시 O | 페이앱 연동 VALUE(`/api/payapp-feedback` 이 대조) |
+| `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
+
+### `/api/loan-agent` — 담당 대출상담사 1명
+
+즐부 허브 대출상담 카드가 씁니다. **한 번에 한 명만** 돌려주고 전체 명단은 내보내지 않습니다.
+
+```
+GET /api/loan-agent?region=서울/수도권&index=0
+GET /api/loan-agent?address=서울 송파구 석촌동&index=2
+GET /api/loan-agent            → { ok, ready, version, regions, total } 점검용(연락처 없음)
+```
+
+응답: `{ ok, region, total, index, order, next, fallback, agent:{ name, phone, display, note } }`
+
+- `index` 는 지역 인원수로 감겨 돕니다(클릭할 때마다 `next` 로 넘기면 지역 안에서 순환).
+- `region` 이 없거나 모르는 값이면 `address` 에서 지역을 판독하고, 그래도 못 찾으면 서울/수도권(`fallback:true`).
+- 허용 Origin(즐부 페이지·로컬)이 아닌 브라우저 요청은 403 — 다른 사이트가 명단을 긁어 가지 못합니다.
+- 캐시하지 않습니다(`Cache-Control: no-store`).
 
 ### `/api/payapp` — 페이앱 결제창 만들기
 
