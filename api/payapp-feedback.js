@@ -10,6 +10,7 @@
 
 import crypto from "node:crypto";
 import { handlePreflight } from "./_lib/http.js";
+import { saveOrder } from "./_lib/orders.js";
 
 function timingSafeEqual(a, b) {
   const ba = Buffer.from(String(a || ""), "utf8");
@@ -80,6 +81,7 @@ export default async function handler(req, res) {
   }
 
   const state = String(body.pay_state || "");
+  const var2 = String(body.var2 || "");
   console.log("[payapp-feedback]", JSON.stringify({
     pay_state: state,
     state: STATE_LABEL[state] || "알수없음",
@@ -91,6 +93,27 @@ export default async function handler(req, res) {
     canceldate: body.canceldate || null,
     goodname: body.goodname || null
   }));
+
+  /* 전자책 주문(var2 = "books:id,id")은 주문 기록을 남긴다 — 브라우저가 결제 정보 없이
+     돌아와도 이 기록으로 내려받기 토큰을 만들 수 있다. 실패해도 SUCCESS 는 그대로 답한다. */
+  if (var2.startsWith("books:") && body.var1) {
+    const books = var2.slice(6).split(",").map((s) => s.trim()).filter(Boolean);
+    try {
+      await saveOrder({
+        source: "payapp-webhook",
+        orderId: String(body.var1),
+        mul_no: String(body.mul_no || ""),
+        books,
+        price: Number(String(body.price || "").replace(/[^0-9]/g, "")) || null,
+        state,
+        payType: String(body.pay_type || ""),
+        payDate: String(body.pay_date || ""),
+        goodname: String(body.goodname || "")
+      });
+    } catch (e) {
+      console.error("[payapp-feedback] 주문 기록 실패", String(e && e.message));
+    }
+  }
 
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");

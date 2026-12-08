@@ -1,0 +1,61 @@
+/* 즐부 전자책 — 주문 기록 (Vercel Blob 비공개 스토어)
+ *
+ * 페이앱 웹훅(/api/payapp-feedback)이 결제 상태를, 복귀 처리(/api/book-return)가
+ * 확인 결과를 남긴다. 브라우저가 결제 정보 없이 돌아온 경우(returnurl 이 GET 으로
+ * 도착하는 등)에도 이 기록으로 다운로드 토큰을 만들 수 있다.
+ *
+ * 스토어는 응원 댓글과 같은 비공개 스토어(BLOB_READ_WRITE_TOKEN). 파일 하나가 주문 하나라
+ * 읽고-고쳐-쓰기 경합이 없다. Blob 이 없거나 실패해도 결제 흐름은 멈추지 않는다.
+ */
+
+const PREFIX = "books/orders/";
+
+let modPromise = null;
+async function blob() {
+  if (!modPromise) {
+    modPromise = import("@vercel/blob").catch(() => null);
+  }
+  const m = await modPromise;
+  return m && typeof m.put === "function" ? m : null;
+}
+
+export function ordersReady() {
+  return !!String(process.env.BLOB_READ_WRITE_TOKEN || "").trim();
+}
+
+function validId(orderId) {
+  return /^[a-zA-Z0-9_-]{6,64}$/.test(String(orderId || "").trim());
+}
+
+export async function saveOrder(rec) {
+  const orderId = String((rec && rec.orderId) || "").trim();
+  if (!ordersReady() || !validId(orderId)) return false;
+  const m = await blob();
+  if (!m) return false;
+  try {
+    await m.put(PREFIX + orderId + ".json", JSON.stringify({ ...rec, savedAt: new Date().toISOString() }), {
+      access: "private",
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: "application/json"
+    });
+    return true;
+  } catch (e) {
+    console.error("[books-orders] save failed", orderId, String(e && e.message));
+    return false;
+  }
+}
+
+export async function loadOrder(orderId) {
+  if (!ordersReady() || !validId(orderId)) return null;
+  const m = await blob();
+  if (!m) return null;
+  try {
+    const r = await m.get(PREFIX + String(orderId).trim() + ".json", { access: "private", useCache: false });
+    if (!r || r.statusCode !== 200 || !r.stream) return null;
+    const text = await new Response(r.stream).text();
+    return JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+}

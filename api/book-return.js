@@ -12,6 +12,7 @@
  */
 
 import { BOOKS, priceFor, signToken, readReturn, SITE } from "./_lib/books.js";
+import { saveOrder, loadOrder } from "./_lib/orders.js";
 
 function parseBody(req) {
   const b = req.body;
@@ -29,6 +30,18 @@ function redirect(res, location) {
 
 function digits(s) {
   return String(s || "").replace(/[^0-9]/g, "");
+}
+
+function doneRedirect(res, orderId, ids, rec) {
+  const token = signToken({
+    o: orderId,
+    b: ids,
+    m: String(rec.mul_no || ""),
+    p: Number(rec.price) || priceFor(ids).total,
+    d: String(rec.payDate || rec.pay_date || ""),
+    t: String(rec.payType || rec.pay_type || "")
+  });
+  return redirect(res, `${SITE}/books.html?paid=1&t=${token}&b=${ids.join(",")}`);
 }
 
 export default async function handler(req, res) {
@@ -51,8 +64,16 @@ export default async function handler(req, res) {
   }
 
   if (req.method !== "POST") {
-    /* 결제 정보가 실리지 않은 도착 — 토큰을 만들 수 없다. 화면에서 안내만 한다. */
-    return redirect(res, `${SITE}/books.html?paid=1&check=1&o=${encodeURIComponent(orderId)}`);
+    /* 결제 정보가 실리지 않은 도착 — 웹훅이 남긴 주문 기록으로 확인해 본다. */
+    const rec = await loadOrder(orderId);
+    if (rec && String(rec.state) === "4" && priceFor(ids).total === Number(rec.price)) {
+      return doneRedirect(res, orderId, ids, rec);
+    }
+    return redirect(
+      res,
+      `${SITE}/books.html?paid=1&check=1&o=${encodeURIComponent(orderId)}` +
+        `&b=${ids.join(",")}&e=${exp}&s=${encodeURIComponent(String(sig))}`
+    );
   }
 
   const body = parseBody(req);
@@ -94,6 +115,19 @@ export default async function handler(req, res) {
     p: paid,
     d: String(body.pay_date || ""),
     t: String(body.pay_type || "")
+  });
+
+  /* 같은 주문을 웹훅에서도 남긴다 — 다운로드 토큰을 다시 만들 수 있고 판매 기록이 된다. */
+  await saveOrder({
+    source: "book-return",
+    orderId,
+    mul_no: String(body.mul_no || ""),
+    books: ids,
+    price: paid,
+    state,
+    payType: String(body.pay_type || ""),
+    payDate: String(body.pay_date || ""),
+    goodname: String(body.goodname || "")
   });
 
   console.log(
