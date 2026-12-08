@@ -81,7 +81,7 @@ function initBody(req) {
 
 async function readStore() {
   try {
-    const result = await get(BLOB_PATH, { access: "private" });
+    const result = await get(BLOB_PATH, { access: "private", useCache: false });
     if (!result || result.statusCode !== 200 || !result.stream) {
       return { ok: true, items: [], etag: null, updatedAt: null };
     }
