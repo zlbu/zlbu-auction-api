@@ -30,5 +30,13 @@
     "blob": "1eok.pdf.enc",
     "blobBytes": 7945878,
     "sha256": "d6445afd9df76fa7dea272524857c9ea35fa80d1280d622d75dfcd8c09f623b0"
+  },
+  "auction30": {
+    "title": "경매 전과정 실전 30쪽 템플릿",
+    "pages": 30,
+    "bytes": 607598,
+    "blob": "auction30.pdf.enc",
+    "blobBytes": 607626,
+    "sha256": "171b4db847d1b3557170cb14adae60cab5290ad43b069cfc6162512f1402eb5f"
   }
 }

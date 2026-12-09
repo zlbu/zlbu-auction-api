@@ -122,7 +122,12 @@ const retUrl = `/api/book-return?o=zlbu20261208120000001&b=${ids.join(",")}&e=${
     req(retUrl, "POST", { userid: "zlbuzlbu", linkval: "wrong", pay_state: "4", price: "11000", mul_no: "1" }),
     res
   );
-  check("linkval 이 다르면 토큰을 주지 않는다", /payfail=verify/.test(res.headers.location || ""), res.headers.location);
+  /* 링크 값이 어긋나면 토큰 없이 '확인 중' 화면으로 보낸다 — 화면이 주문 기록을 몇 번 더 물어본다. */
+  check(
+    "linkval 이 다르면 토큰을 주지 않는다",
+    /check=1/.test(res.headers.location || "") && !/[?&]t=/.test(res.headers.location || ""),
+    res.headers.location
+  );
 
   const resNoEnv = mockRes();
   await bookReturn(

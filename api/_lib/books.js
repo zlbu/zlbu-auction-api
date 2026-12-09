@@ -18,7 +18,9 @@ export const BOOKS = {
   gyeongmae: { title: "경매근육", price: 7000, file: "gyeongmae.pdf.enc", pages: 261 },
   imdae: { title: "임대근육", price: 7000, file: "imdae.pdf.enc", pages: 244 },
   am: { title: "아무것도 아닌 암(앎)", price: 7000, file: "am.pdf.enc", pages: 361 },
-  "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 }
+  "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 },
+  /* 2026-12-08 만든 30쪽 실전 핸드북 — 단권 3,000원(표지 포함 30쪽) */
+  auction30: { title: "경매 전과정 실전 30쪽 템플릿", price: 3000, file: "auction30.pdf.enc", pages: 30 }
 };
 
 /* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */

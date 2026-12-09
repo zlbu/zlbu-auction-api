@@ -181,7 +181,7 @@ books.html  ──POST /api/payapp { items:["gyeongmae","imdae"], phone }──�
 | `GET /api/book-download?t=&info=1` | 그 토큰의 주문 내용(책 목록·만료일) |
 | `POST /api/book-grant` `{sku, token}` | 구글 플레이 인앱결제 확인(서비스 계정) 후 다운로드 토큰 — `GOOGLE_PLAY_SA_B64` 필요 |
 
-- 판매 목록·가격은 `api/_lib/books.js` 한 곳에 있습니다. 경매근육 10,000 · 임대근육 12,000 · 세트 16,900 · 아무것도 아닌 암 10,000 · 1억 근육 12,000.
+- 판매 목록·가격은 `api/_lib/books.js` 한 곳에 있습니다. 경매근육 7,000 · 임대근육 7,000 · 2부작 세트 11,000 · 아무것도 아닌 암 7,000 · 1억 근육 7,000 · 경매 전과정 실전 30쪽 템플릿 3,000(표지 포함 30쪽).
 - PDF 는 저장소에 **암호문**(`private/books/*.enc`, AES-256-GCM)으로만 두고, 결제가 확인된 요청에만 풀어서 보냅니다. 파일을 다시 잠글 때는 `node scripts/build-book-blobs.mjs <pdf폴더>`.
 - 토큰·파일 열쇠는 환경변수 `BOOK_KEY` 로 만듭니다. **없으면 저장소에 공개된 기본값**을 쓰므로, 운영에서는 `BOOK_KEY` 를 넣고 블롭을 다시 만드세요(키를 바꾸면 예전 블롭은 풀리지 않습니다).
 - 흐름 전체는 서버 없이 검증할 수 있습니다: `node scripts/test-flow.mjs <pdf폴더>` (40개 확인).
