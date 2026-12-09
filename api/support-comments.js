@@ -5,8 +5,15 @@
  *
  *   POST   /api/support-comments
  *          { name?: "닉네임", amount?: 10000, message: "응원 한 마디", hp?: "" (허니팟) }
- *          → { ok:true, comment:{...}, count }
+ *          → { ok:true, comment:{...}, editToken, count }
+ *          editToken 은 이 브라우저만 보관(localStorage) — 나중에 이 댓글을 고칠 열쇠.
+ *          서버에는 그 해시(editHash)만 남기고 공개 조회에는 내보내지 않는다.
  *          → { ok:false, code, message }
+ *
+ *   PATCH  /api/support-comments
+ *          { id, editToken?, name?, message? }   (또는 헤더 x-edit-token / x-admin-token)
+ *          → { ok:true, comment:{...}, count }
+ *          금액(amount)은 위조를 막기 위해 고칠 수 없다.
  *
  *   DELETE /api/support-comments?id=...   (헤더 x-admin-token 또는 ?token=)
  *          → { ok:true, id, count }
@@ -19,6 +26,7 @@
  *   (support.html 의 ?admin=zlbu 화면과 짝을 이룬다).
  */
 
+import { createHash, randomBytes } from "node:crypto";
 import { put, get } from "@vercel/blob";
 import { handlePreflight, sendJson } from "./_lib/http.js";
 
@@ -64,6 +72,15 @@ function newId() {
     Date.now().toString(36) +
     Math.random().toString(36).slice(2, 6)
   );
+}
+
+/* 작성자 본인 확인용 열쇠 — 24자리 난수. 저장소에는 해시만 남긴다. */
+function newEditToken() {
+  return randomBytes(18).toString("base64url");
+}
+
+function hashToken(token) {
+  return createHash("sha256").update(String(token || "")).digest("hex");
 }
 
 function initBody(req) {
@@ -132,7 +149,8 @@ function publicView(c) {
     name: c.name || DEFAULT_NAME,
     amount: Number(c.amount) || 0,
     message: c.message,
-    at: c.at
+    at: c.at,
+    editedAt: c.editedAt || null
   };
 }
 
@@ -248,7 +266,15 @@ export default async function handler(req, res) {
       });
     }
 
-    const comment = { id: newId(), name, amount, message, at: new Date().toISOString() };
+    const editToken = newEditToken();
+    const comment = {
+      id: newId(),
+      name,
+      amount,
+      message,
+      at: new Date().toISOString(),
+      editHash: hashToken(editToken)
+    };
 
     let items = [comment, ...store.items].slice(0, MAX_KEEP);
     try {
@@ -285,6 +311,135 @@ export default async function handler(req, res) {
     return sendJson(req, res, 201, {
       ok: true,
       comment: publicView(comment),
+      editToken,
+      count: items.length
+    });
+  }
+
+  /* ---------- 수정(댓글을 남긴 그 브라우저, 또는 관리자) ---------- */
+  if (req.method === "PATCH" || req.method === "PUT") {
+    const origin = String(req.headers.origin || "");
+    const originOk =
+      !origin ||
+      origin === "https://zlbu.github.io" ||
+      /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
+      /^https:\/\/appassets\.androidplatform\.net$/i.test(origin) ||
+      /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
+      /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin);
+    if (!originOk) {
+      return sendJson(req, res, 403, {
+        ok: false,
+        code: "ORIGIN_NOT_ALLOWED",
+        message: "허용되지 않은 곳에서 온 요청입니다."
+      });
+    }
+
+    const body = initBody(req);
+    const id = String(body.id || url.searchParams.get("id") || "").trim();
+    if (!id) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "ID_REQUIRED",
+        message: "고칠 댓글 id 가 없습니다."
+      });
+    }
+
+    const store = await readStore();
+    if (!store.ok) {
+      return sendJson(req, res, 503, {
+        ok: false,
+        code: "STORE_UNAVAILABLE",
+        message: "응원 댓글 저장소에 잠시 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+      });
+    }
+
+    const target = store.items.find((c) => c.id === id);
+    if (!target) {
+      return sendJson(req, res, 404, {
+        ok: false,
+        code: "NOT_FOUND",
+        message: "이미 지워졌거나 없는 댓글입니다."
+      });
+    }
+
+    const admin = tokenOk(req, body);
+    if (!admin) {
+      const given = String(
+        body.editToken || req.headers["x-edit-token"] || ""
+      ).trim();
+      if (!target.editHash) {
+        return sendJson(req, res, 403, {
+          ok: false,
+          code: "EDIT_NOT_AVAILABLE",
+          message: "이 댓글은 수정 기능이 생기기 전에 남긴 글이라 고칠 수 없습니다."
+        });
+      }
+      if (!given || hashToken(given) !== target.editHash) {
+        return sendJson(req, res, 403, {
+          ok: false,
+          code: "NOT_OWNER",
+          message: "이 브라우저에서 남긴 댓글만 고칠 수 있습니다."
+        });
+      }
+    }
+
+    const fields = {};
+    if (Object.prototype.hasOwnProperty.call(body, "message")) {
+      const message = cleanText(body.message, MAX_MESSAGE);
+      if (!message) {
+        return sendJson(req, res, 400, {
+          ok: false,
+          code: "MESSAGE_REQUIRED",
+          message: "응원 한 마디를 적어 주세요."
+        });
+      }
+      fields.message = message;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, "name")) {
+      fields.name = cleanText(body.name, MAX_NAME) || DEFAULT_NAME;
+    }
+    if (!Object.keys(fields).length) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "NOTHING_TO_UPDATE",
+        message: "고칠 내용이 없습니다."
+      });
+    }
+    /* 금액은 결제 기록과 짝이라 손대지 않는다. id·at·editHash 도 그대로 둔다. */
+    const editedAt = new Date().toISOString();
+    const patched = { ...target, ...fields, editedAt };
+
+    const applyTo = (list) => list.map((c) => (c.id === id ? { ...c, ...fields, editedAt } : c));
+    let items = applyTo(store.items);
+    try {
+      await writeStore(items, store.etag);
+    } catch (err) {
+      /* 그사이 누가 먼저 썼다(ETag 불일치) — 한 번만 다시 읽어 고쳐 쓴다. */
+      console.error("[support-comments] patch retry:", err && (err.name + ": " + err.message));
+      const again = await readStore();
+      if (!again.ok || !again.items.some((c) => c.id === id)) {
+        return sendJson(req, res, 503, {
+          ok: false,
+          code: "STORE_UNAVAILABLE",
+          message: "수정이 끝나지 않았습니다. 잠시 뒤 다시 시도해 주세요."
+        });
+      }
+      items = applyTo(again.items);
+      try {
+        await writeStore(items, null);
+      } catch (err2) {
+        console.error("[support-comments] patch failed:", err2 && (err2.name + ": " + err2.message));
+        return sendJson(req, res, 502, {
+          ok: false,
+          code: "SAVE_FAILED",
+          message: "수정이 끝나지 않았습니다. 잠시 뒤 다시 시도해 주세요."
+        });
+      }
+    }
+
+    return sendJson(req, res, 200, {
+      ok: true,
+      comment: publicView(patched),
       count: items.length
     });
   }
@@ -347,6 +502,6 @@ export default async function handler(req, res) {
   return sendJson(req, res, 405, {
     ok: false,
     code: "METHOD_NOT_ALLOWED",
-    message: "GET·POST·DELETE 로만 부를 수 있습니다."
+    message: "GET·POST·PATCH·DELETE 로만 부를 수 있습니다."
   });
 }
