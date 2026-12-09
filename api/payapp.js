@@ -20,14 +20,21 @@
 
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
 import { API_BASE, normalizeItems, priceFor, signReturn } from "./_lib/books.js";
+import { withPayMark } from "./_lib/payclaim.js";
 
 const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
 const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
 const DEFAULT_RETURN = "https://zlbu.github.io/zlbu/support.html?paid=1";
 const DEFAULT_GOODNAME = "즐부 콘텐츠·도구 응원 패스";
 
-const MIN_PRICE = 1000;      // 페이앱 최소 결제금액
+const MIN_PRICE = 1000;      // 페이앱 최소 결제금액(원)
 const MAX_PRICE = 1000000;   // 실수로 큰 금액이 나가지 않도록 서버에서 막는다
+
+/* 해외결제(달러) — 페이앱에 해외결제 서비스를 신청한 가맹점만 쓸 수 있다.
+   신청 전 가맹점이 currency=usd 로 요청하면 페이앱이 errno 70020
+   ("해외결제 서비스를 지원하지 않습니다")으로 거절한다. 그때는 원화 결제만 열린다. */
+const MIN_USD = 1;
+const MAX_USD = 1000;
 
 /* 페이앱은 recvphone 이 필수다(비우면 errno 70020).
    후원은 번호를 적지 않고도 결제되도록, 비어 있으면 자리표시 번호로 요청한다.
@@ -125,7 +132,9 @@ export default async function handler(req, res) {
       feedbackurl: FEEDBACK_URL,
       methods: ["card", "naverpay", "kakaopay", "tosspay", "phone", "rbank"],
       minPrice: MIN_PRICE,
-      maxPrice: MAX_PRICE
+      maxPrice: MAX_PRICE,
+      overseas: "requested from PayApp — runs only when the merchant is enrolled"
+
     });
   }
 
@@ -170,12 +179,30 @@ export default async function handler(req, res) {
     });
   }
 
-  const price = items ? priceFor(items).total : Number(digits(body.price));
-  if (!Number.isFinite(price) || price < MIN_PRICE || price > MAX_PRICE) {
+  /* 통화 — 기본은 원화. currency=usd 는 해외결제용(달러 단위 금액 + vccode 국가번호). */
+  const currencyRaw = String(body.currency || "").trim().toLowerCase();
+  const isUsd = currencyRaw === "usd" && !items;
+  if (currencyRaw && !isUsd && currencyRaw !== "krw") {
+    return sendJson(req, res, 400, {
+      ok: false,
+      code: "CURRENCY_INVALID",
+      message: "통화는 krw 또는 usd 만 쓸 수 있습니다."
+    });
+  }
+  const vccode = digits(body.vccode).slice(0, 4) || "1";   // 국제전화 국가번호(해외결제 필수)
+
+  const price = items
+    ? priceFor(items).total
+    : Number(digits(body.price));
+  const min = isUsd ? MIN_USD : MIN_PRICE;
+  const max = isUsd ? MAX_USD : MAX_PRICE;
+  if (!Number.isFinite(price) || price < min || price > max) {
     return sendJson(req, res, 400, {
       ok: false,
       code: "PRICE_INVALID",
-      message: `금액은 ${MIN_PRICE.toLocaleString("ko-KR")}원부터 ${MAX_PRICE.toLocaleString("ko-KR")}원까지 보낼 수 있습니다.`
+      message: isUsd
+        ? `금액은 $${MIN_USD}부터 $${MAX_USD}까지 보낼 수 있습니다.`
+        : `금액은 ${MIN_PRICE.toLocaleString("ko-KR")}원부터 ${MAX_PRICE.toLocaleString("ko-KR")}원까지 보낼 수 있습니다.`
     });
   }
 
@@ -216,7 +243,12 @@ export default async function handler(req, res) {
       `&b=${items.join(",")}&e=${signed.exp}&s=${signed.sig}`;
   } else {
     const ret = String(body.ret || "").trim();
-    if (ret && /^https:\/\/zlbu\.github\.io\/zlbu\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
+    /* 즐부 허브와 Healu Sleep 후원 페이지에서만 돌아오게 한다. */
+    if (ret && /^https:\/\/zlbu\.github\.io\/(?:zlbu|healu-sleep)\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
+    /* 응원 결제는 금액을 돌아올 주소에 서버가 서명해 붙인다 — 모바일에서 카드사 앱으로
+       나갔다가 새 창/새 탭으로 돌아오면 localStorage 초안이 없어 금액이 사라지던 문제.
+       주소에 남은 값은 어느 탭에서 열려도 살아 있고, 서명이 맞아야 배지가 붙는다. */
+    returnurl = withPayMark(returnurl, oid, price);
   }
 
   const params = new URLSearchParams();
@@ -227,6 +259,10 @@ export default async function handler(req, res) {
   params.set("recvphone", recvphone);
   params.set("var1", oid);
   params.set("var2", items ? "books:" + items.join(",").slice(0, 40) : cleanText(body.source, 20) || "hub");
+  if (isUsd) {
+    params.set("currency", "usd");          // 해외결제 — 달러 금액 그대로 청구
+    params.set("vccode", vccode);
+  }
   params.set("smsuse", "n");               // 결제 요청 문자는 보내지 않는다
   params.set("feedbackurl", FEEDBACK_URL);
   params.set("returnurl", returnurl);

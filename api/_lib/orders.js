@@ -6,9 +6,19 @@
  *
  * 스토어는 응원 댓글과 같은 비공개 스토어(BLOB_READ_WRITE_TOKEN). 파일 하나가 주문 하나라
  * 읽고-고쳐-쓰기 경합이 없다. Blob 이 없거나 실패해도 결제 흐름은 멈추지 않는다.
+ *
+ * kind: "support" 인 기록은 support/orders/ 아래에 따로 남는다 — 응원 결제 금액을
+ *       서버가 확인하는 근거(/api/support-paid)로만 쓴다.
  */
 
 const PREFIX = "books/orders/";
+const SUPPORT_PREFIX = "support/orders/";
+
+/* 전자책 주문(books)과 응원 결제(support)를 같은 방식으로 남긴다.
+   support 기록은 결제 뒤 돌아온 브라우저의 금액을 서버가 확인하는 근거가 된다. */
+function prefixFor(kind) {
+  return kind === "support" ? SUPPORT_PREFIX : PREFIX;
+}
 
 let modPromise = null;
 async function blob() {
@@ -33,7 +43,7 @@ export async function saveOrder(rec) {
   const m = await blob();
   if (!m) return false;
   try {
-    await m.put(PREFIX + orderId + ".json", JSON.stringify({ ...rec, savedAt: new Date().toISOString() }), {
+    await m.put(prefixFor(rec && rec.kind) + orderId + ".json", JSON.stringify({ ...rec, savedAt: new Date().toISOString() }), {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
@@ -46,12 +56,12 @@ export async function saveOrder(rec) {
   }
 }
 
-export async function loadOrder(orderId) {
+export async function loadOrder(orderId, kind) {
   if (!ordersReady() || !validId(orderId)) return null;
   const m = await blob();
   if (!m) return null;
   try {
-    const r = await m.get(PREFIX + String(orderId).trim() + ".json", { access: "private", useCache: false });
+    const r = await m.get(prefixFor(kind) + String(orderId).trim() + ".json", { access: "private", useCache: false });
     if (!r || r.statusCode !== 200 || !r.stream) return null;
     const text = await new Response(r.stream).text();
     return JSON.parse(text);

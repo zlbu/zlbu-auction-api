@@ -4,8 +4,9 @@
  *   페이앱이 결제 상태가 바뀔 때마다 호출한다. 응답 본문이 정확히 SUCCESS 여야 재전송을 멈춘다.
  *
  *   검증: 넘어온 linkval 이 서버 환경변수 PAYAPP_LINKVAL 과 같을 때만 정상 처리한다.
- *   남기는 것: Vercel 함수 로그 한 줄(주문번호 var1, 결제요청번호 mul_no, 상태 pay_state, 금액).
- *              별도 DB 는 두지 않는다 — 매출·정산은 페이앱 판매자 관리 사이트의 거래내역이 원본이다.
+ *   남기는 것: Vercel 함수 로그 한 줄(주문번호 var1, 결제요청번호 mul_no, 상태 pay_state, 금액)과
+ *              주문 기록 한 파일(전자책 books/orders, 응원 support/orders).
+ *              매출·정산의 원본은 페이앱 판매자 관리 사이트의 거래내역이다.
  */
 
 import crypto from "node:crypto";
@@ -94,12 +95,16 @@ export default async function handler(req, res) {
     goodname: body.goodname || null
   }));
 
-  /* 전자책 주문(var2 = "books:id,id")은 주문 기록을 남긴다 — 브라우저가 결제 정보 없이
-     돌아와도 이 기록으로 내려받기 토큰을 만들 수 있다. 실패해도 SUCCESS 는 그대로 답한다. */
-  if (var2.startsWith("books:") && body.var1) {
-    const books = var2.slice(6).split(",").map((s) => s.trim()).filter(Boolean);
+  /* 응원 결제(var2 = "support"·"hub")도 주문 기록을 남긴다 — 브라우저가 주소를 잃고
+     돌아와도 이 기록으로 결제 금액을 확인해 응원 댓글에 금액 배지를 붙인다.
+     전자책과 같은 방식(파일 하나 = 주문 하나)이라 취소 웹훅이 오면 상태만 덮어쓴다. */
+  if (body.var1) {
+    const books = var2.startsWith("books:")
+      ? var2.slice(6).split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
     try {
       await saveOrder({
+        kind: var2.startsWith("books:") ? "books" : "support",
         source: "payapp-webhook",
         orderId: String(body.var1),
         mul_no: String(body.mul_no || ""),
