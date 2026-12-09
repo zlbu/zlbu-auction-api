@@ -5,9 +5,17 @@
      2) /land-complex/complex/mpriByType     단지의 평형(타입)별 KB시세
      3) /land-price/price/WholQuotList       해당 평형의 월별 시세(최근 기준년월)
    시세가 없는 단지·비아파트·차단 시에는 값을 지어내지 않고 ok:false 로 돌려줍니다.
-*/
+
+   [2026-12-09] '현대아파트'처럼 전국에 흔한 이름이면 다른 지역(서울 강남 개포동)의
+   동명 단지를 끌어와 31억 원대 시세가 채워지던 문제를 고쳤습니다.
+     · 물건 주소의 시/도·시/군/구가 일치하는 단지만 후보로 씁니다(regionMatchesAddress).
+     · 같은 시/군/구에 후보가 없으면 '법정동 + 단지명'으로 한 번 더 찾고,
+       그래도 없으면 다른 지역 단지로 대신 채우지 않고 미제공(ok:false)으로 돌려줍니다.
+     · 같은 동에 동명 단지가 여럿이면 도로명주소(신주소)·지번으로 가장 정확한 단지를 고릅니다.
+   ------------------------------------------------------------------ */
 
 import { fetchJson } from "./http.js";
+import { findRegion, regionMatchesAddress, sidoNameOf, sameSido } from "./regions.js";
 
 const BASE = "https://api.kbland.kr";
 const HEADERS = {
@@ -73,6 +81,10 @@ function norm(v) {
     .toLowerCase();
 }
 
+function compact(v) {
+  return String(v || "").replace(/\s+/g, "");
+}
+
 /** 주소 문자열에서 단지명일 만한 마지막 토큰을 고른다. */
 export function guessComplexName(address) {
   const tokens = String(address || "")
@@ -92,6 +104,37 @@ export function guessComplexName(address) {
   return "";
 }
 
+/**
+ * 주소에 적힌 법정동(읍/면) 이름.
+ * "(창전동,현대아파트)"처럼 괄호 안에 적힌 것을 먼저 보고, 없으면 토큰을 훑는다.
+ * "101동 1007호"의 건물 동번호는 법정동이 아니므로 건너뛴다.
+ */
+export function dongOfAddress(address) {
+  const s = String(address || "");
+  const paren = s.match(/\(\s*([가-힣]{1,8}(?:동|읍|면|리))\s*[,)]/);
+  if (paren) return paren[1];
+  const tokens = s.replace(/[(),]/g, " ").split(/\s+/).filter(Boolean);
+  for (const t of tokens) {
+    if (!/(동|읍|면|리)$/.test(t)) continue;
+    if (/^\d/.test(t)) continue; /* 101동 = 건물 동번호 */
+    if (t.length < 2) continue;
+    return t;
+  }
+  return "";
+}
+
+/** 주소의 도로명 + 건물번호 (예: "애련정로136번길 33-9" → {road:"애련정로136번길", no:"33-9"}) */
+function roadPartsOf(address) {
+  const s = String(address || "");
+  const m = s.match(/([가-힣A-Za-z0-9]{1,20}(?:대로|로|길)\d{0,3}(?:번길|번로)?)\s*,?\s*(\d+(?:-\d+)?)/);
+  if (!m) return null;
+  return { road: m[1], no: m[2] };
+}
+
+function kbItemAddress(item) {
+  return [item.JUSO_ARNO, item.BUBADDR, item.NEWADDRESS].filter(Boolean).join(" ");
+}
+
 async function searchComplexList(keyword) {
   const res = await kbGet("/land-complex/serch/intgraSerch", {
     검색설정명: "SRC_HSCM",
@@ -104,35 +147,65 @@ async function searchComplexList(keyword) {
   return { ok: true, list };
 }
 
-/** 검색 결과 중 입력한 단지·동과 가장 잘 맞는 단지를 고른다. */
-function pickComplex(list, { keyword, umdNm }) {
-  if (!Array.isArray(list) || !list.length) return null;
-  const key = norm(keyword);
-  let best = null;
-  let bestScore = -1;
-  for (const item of list) {
-    const nm = norm(item.HSCM_NM);
-    if (!nm) continue;
-    let score = 0;
-    if (key && nm === key) score += 100;
-    else if (key && key.includes(nm) && nm.length >= 2) score += 70;
-    else if (key && nm.includes(key) && key.length >= 2) score += 60;
-    else if (key && nm.length >= 3 && key.length >= 3) {
-      // "더샵센텀그린" ↔ "해운대더샵센텀그린" 처럼 한쪽이 다른 쪽을 품는 경우만
-      if (nm.includes(key.slice(0, 3)) || key.includes(nm.slice(0, 3))) score += 25;
-    }
-    if (score === 0) continue;
-    if (umdNm && String(item.BUBADDR || item.JUSO_ARNO || "").includes(umdNm)) score += 40;
-    if (String(item.SLND_PERTY_CD) === "01") score += 10;
-    if (score > bestScore) {
-      bestScore = score;
-      best = item;
-    }
+/** 단지명이 검색어와 얼마나 맞는지 (이름만 보고 매기는 점수) */
+function nameScore(item, key) {
+  const nm = norm(item.HSCM_NM);
+  if (!nm || !key) return 0;
+  if (nm === key) return 100;
+  if (key.includes(nm) && nm.length >= 2) return 70;
+  if (nm.includes(key) && key.length >= 2) return 60;
+  // "더샵센텀그린" ↔ "해운대더샵센텀그린" 처럼 한쪽이 다른 쪽을 품는 경우만
+  if (nm.length >= 3 && key.length >= 3) {
+    if (nm.includes(key.slice(0, 3)) || key.includes(nm.slice(0, 3))) return 25;
   }
-  return best;
+  return 0;
 }
 
-/** 평형 목록에서 대상 전용면적과 가장 가까운 타입을 고른다. */
+/**
+ * 검색 결과 → 후보 순위.
+ * 주소의 시/도·시/군/구와 다른 지역 단지는 후보에서 아예 뺀다(타지역 오매칭 방지).
+ */
+function rankComplexes(list, { keyword, dong, region, address }) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const key = norm(keyword);
+  const out = [];
+  for (const item of list) {
+    if (!item || !item.COMPLEX_NO) continue;
+    const addr = kbItemAddress(item);
+    if (region && !regionMatchesAddress(region, addr)) continue;
+    if (!region && address && !sameSido(address, addr)) continue;
+    const base = nameScore(item, key);
+    if (!base) continue;
+    let score = base;
+    if (dong && compact(addr).includes(compact(dong))) score += 40;
+    if (String(item.SLND_PERTY_CD) === "01") score += 10;
+    out.push({ item, score });
+  }
+  out.sort((a, b) => b.score - a.score);
+  return out;
+}
+
+async function complexMeta(complexNo, propertyCode) {
+  const res = await kbGet("/land-complex/complex/main", {
+    단지기본일련번호: complexNo,
+    매물종별구분: propertyCode
+  });
+  return res.ok ? res.data || null : null;
+}
+
+/** 단지의 신주소·구주소가 물건 주소의 도로명·건물번호와 같은지 (같은 동 동명 단지 구분) */
+function roadMatchScore(meta, road) {
+  if (!meta || !road) return 0;
+  const t = compact([meta["신주소"], meta["도로기본주소"], meta["구주소"]].filter(Boolean).join(" "));
+  if (!t) return 0;
+  if (!t.includes(compact(road.road))) return 0;
+  if (road.no && !t.includes(compact(road.no))) return 0;
+  return 120;
+}
+
+/** 평형 목록에서 대상 면적과 가장 가까운 타입을 고른다.
+    전용면적으로 먼저 맞춰 보고, 맞는 타입이 없으면 공급면적으로 한 번 더 본다
+    (법원·감정평가의 면적이 공급면적인 경우가 있다). */
 function pickType(types, area) {
   const usable = (types || []).filter(
     (t) => String(t["시세제공여부"] || "1") === "1" && Number(t["매매일반거래가"]) > 0
@@ -141,32 +214,34 @@ function pickType(types, area) {
 
   const want = Number(area) || 0;
   if (!want) return null;
+  const tolerance = Math.max(6, want * 0.12);
 
-  let best = null;
-  let diff = Infinity;
-  for (const t of usable) {
-    const a = Number(t["전용면적"]);
-    if (!Number.isFinite(a) || a <= 0) continue;
-    const d = Math.abs(a - want);
-    if (d < diff) {
-      diff = d;
-      best = t;
+  const nearestBy = (field) => {
+    let best = null;
+    let diff = Infinity;
+    for (const t of usable) {
+      const a = Number(t[field]);
+      if (!Number.isFinite(a) || a <= 0) continue;
+      const d = Math.abs(a - want);
+      if (d < diff) {
+        diff = d;
+        best = t;
+      }
     }
-  }
-  return best && diff <= Math.max(6, want * 0.12) ? best : null;
+    return best && diff <= tolerance ? best : null;
+  };
+
+  return nearestBy("전용면적") || nearestBy("공급면적");
 }
 
 /** 면적을 모를 때 KB가 단지 대표로 내세우는 평형(대표면적일련번호)을 쓴다. */
-async function representativeType(complexNo, propertyCode, types) {
+async function representativeType(complexNo, propertyCode, types, meta) {
   const usable = (types || []).filter(
     (t) => String(t["시세제공여부"] || "1") === "1" && Number(t["매매일반거래가"]) > 0
   );
   if (!usable.length) return null;
-  const main = await kbGet("/land-complex/complex/main", {
-    단지기본일련번호: complexNo,
-    매물종별구분: propertyCode
-  });
-  const repNo = main.ok ? main.data?.["대표면적일련번호"] : null;
+  const info = meta || (await complexMeta(complexNo, propertyCode));
+  const repNo = info ? info["대표면적일련번호"] : null;
   if (repNo) {
     const hit = usable.find((t) => String(t["면적일련번호"]) === String(repNo));
     if (hit) return hit;
@@ -196,53 +271,125 @@ export async function lookupKbPrice({ aptName, address, umdNm, area } = {}) {
     };
   }
 
-  const memoKey = `kb:${norm(keyword)}:${Math.round(Number(area) || 0)}`;
+  const addressText = String(address || "").trim();
+  const region = addressText ? findRegion(addressText) : null;
+  const sidoName = sidoNameOf(addressText);
+  const passedDong = String(umdNm || "").trim();
+  const dong = dongOfAddress(addressText) || (/^\d+동$/.test(passedDong) ? "" : passedDong);
+  const areaNum = Math.round(Number(area) || 0);
+
+  const memoKey = `kb:${norm(keyword)}:${areaNum}:${region ? region.code : ""}:${dong}:${sidoName}`;
   const cached = memoGet(memoKey);
   if (cached) return cached;
 
-  const search = await searchComplexList(keyword);
-  if (!search.ok) {
-    return { ok: false, code: search.code, message: search.message || "KB부동산 검색에 실패했습니다." };
-  }
-  let list = search.list;
-  /* KB 검색은 '미주비치아파트'처럼 뒤에 붙인 말을 붙이면 결과가 없다.
-     접미어를 떼거나 마지막 단어만으로 한 번 더 찾는다. */
-  if (!list.length) {
-    const alt = keyword.replace(/\s*(아파트|단지|빌라|타워|맨션|주상복합|오피스텔)\s*$/, "").trim();
-    if (alt && alt !== keyword) {
-      const s2 = await searchComplexList(alt);
-      if (s2.ok) list = s2.list;
+  /* 검색어 시도 순서
+     ① 입력한 단지명 그대로
+     ② '법정동 + 단지명' — 전국에 흔한 이름이면 동을 붙여야 그 동의 단지가 나온다
+     ③ 접미어(아파트·단지…)를 뗀 이름
+     ④ 단지명의 마지막 단어
+     ⑤ '시/군/구 + 단지명' */
+  const base = keyword.replace(/\s*(아파트|단지|빌라|타워|맨션|주상복합|오피스텔)\s*$/, "").trim();
+  const sggShort = region ? String(region.name || "").split(" ").pop() : "";
+  const attempts = [];
+  const pushAttempt = (kw) => {
+    const v = String(kw || "").trim();
+    if (!v || attempts.some((a) => compact(a) === compact(v))) return;
+    attempts.push(v);
+  };
+  pushAttempt(keyword);
+  if (dong && base) pushAttempt(`${dong} ${base}`);
+  if (base && base !== keyword) pushAttempt(base);
+  if (/\s/.test(keyword.trim())) pushAttempt(keyword.trim().split(/\s+/).pop());
+  if (sggShort && base) pushAttempt(`${sggShort} ${base}`);
+
+  let ranked = [];
+  let regionOnly = []; /* 같은 시/군/구지만 동이 다른 후보 — 더 나은 후보가 없을 때만 쓴다 */
+  let sawAny = false;
+  let firstError = null;
+  let okSearches = 0;
+
+  for (let i = 0; i < attempts.length; i++) {
+    const search = await searchComplexList(attempts[i]);
+    if (!search.ok) {
+      if (!firstError) firstError = { code: search.code, message: search.message };
+      continue;
     }
-  }
-  if (!list.length && /\s/.test(keyword.trim())) {
-    const last = keyword.trim().split(/\s+/).pop();
-    if (last && last.length >= 2 && last !== keyword) {
-      const s3 = await searchComplexList(last);
-      if (s3.ok) list = s3.list;
+    okSearches += 1;
+    if ((search.list || []).length) sawAny = true;
+    const found = rankComplexes(search.list, { keyword, dong, region, address: addressText });
+    if (!found.length) continue;
+    if (!dong) {
+      ranked = found;
+      break;
     }
+    const sameDong = found.filter((c) => compact(kbItemAddress(c.item)).includes(compact(dong)));
+    if (sameDong.length) {
+      ranked = sameDong;
+      break;
+    }
+    if (!regionOnly.length) regionOnly = found;
   }
-  const complex = pickComplex(list, { keyword, umdNm });
-  if (!complex) {
+
+  if (!ranked.length && regionOnly.length) ranked = regionOnly;
+
+  if (!ranked.length) {
+    if (!okSearches && firstError) {
+      return { ok: false, code: firstError.code, message: firstError.message || "KB부동산 검색에 실패했습니다." };
+    }
+    const where = region ? String(region.name || "") : "";
     const out = {
       ok: false,
       code: "NOT_FOUND",
-      message: `KB부동산에서 '${keyword}' 단지를 찾지 못했습니다.`
+      message: sawAny
+        ? `KB부동산에 ${where ? `${where} ` : ""}'${keyword}' 단지의 시세가 없습니다. (다른 지역 동명 단지로 채우지 않습니다)`
+        : `KB부동산에서 '${keyword}' 단지를 찾지 못했습니다.`
     };
     memoSet(memoKey, out);
     return out;
   }
 
-  const complexNo = complex.COMPLEX_NO;
-  const propertyCode = String(complex.SLND_PERTY_CD || "01") || "01";
-  const typesRes = await kbGet("/land-complex/complex/mpriByType", {
-    단지기본일련번호: complexNo,
-    매물종별구분: propertyCode
-  });
-  if (!typesRes.ok) {
-    return { ok: false, code: typesRes.code, message: typesRes.message || "KB부동산 평형 시세 조회에 실패했습니다." };
+  /* 같은 동에 동명 단지가 여럿이면 도로명주소(신주소)·지번이 같은 단지를 고른다.
+     예) 이천 창전동 현대(1차)/현대(2차) — 애련정로136번길 33-9 는 현대(1차). */
+  const road = roadPartsOf(addressText);
+  if (ranked.length > 1 && road) {
+    const top = ranked.slice(0, 4);
+    const metas = await Promise.all(
+      top.map((c) => complexMeta(c.item.COMPLEX_NO, String(c.item.SLND_PERTY_CD || "01") || "01"))
+    );
+    top.forEach((c, i) => {
+      c.meta = metas[i];
+      const bonus = roadMatchScore(metas[i], road);
+      if (bonus) c.score += bonus;
+    });
+    top.sort((a, b) => b.score - a.score);
+    ranked = top.concat(ranked.slice(4));
   }
-  const type = pickType(typesRes.data, area) || (await representativeType(complexNo, propertyCode, typesRes.data));
-  if (!type) {
+
+  const complex = ranked[0].item;
+  let chosen = null;
+  /* 시세가 없는 후보는 건너뛰되, 이름이 사실상 같은 단지(예: '현대' → '현대(1차)')까지만 본다.
+     '해운대두산위브더제니스'를 '해운대동백두산위브더제니스'로 대신 채우는 일은 없게. */
+  const topName = norm(complex.HSCM_NM);
+
+  for (const cand of ranked.slice(0, 4)) {
+    const item = cand.item;
+    const candName = norm(item.HSCM_NM);
+    if (topName && candName && !(candName.includes(topName) || topName.includes(candName))) break;
+    const complexNo = item.COMPLEX_NO;
+    const propertyCode = String(item.SLND_PERTY_CD || "01") || "01";
+    const typesRes = await kbGet("/land-complex/complex/mpriByType", {
+      단지기본일련번호: complexNo,
+      매물종별구분: propertyCode
+    });
+    if (!typesRes.ok) continue;
+    const types = typesRes.data || [];
+    const type = pickType(types, areaNum) || (await representativeType(complexNo, propertyCode, types, cand.meta));
+    if (!type) continue; /* 시세가 등록되지 않은 단지(비아파트·소규모) — 다음 후보 */
+    chosen = { item, propertyCode, type, meta: cand.meta || null };
+    break;
+  }
+
+  if (!chosen) {
     const out = {
       ok: false,
       code: "NO_PRICE",
@@ -251,6 +398,11 @@ export async function lookupKbPrice({ aptName, address, umdNm, area } = {}) {
     memoSet(memoKey, out);
     return out;
   }
+
+  const pick = chosen.item;
+  const complexNo = pick.COMPLEX_NO;
+  const type = chosen.type;
+  const meta = chosen.meta;
 
   // 시세 기준년월 — 최근 2개년을 훑어 가장 최근 값을 쓴다
   let baseMonth = "";
@@ -272,21 +424,21 @@ export async function lookupKbPrice({ aptName, address, umdNm, area } = {}) {
   }
 
   const price = {
-    name: complex.HSCM_NM || keyword,
+    name: pick.HSCM_NM || keyword,
     complexNo,
-    propertyType: complex.SLND_PERTY_NM || "아파트",
-    address: complex.JUSO_ARNO || complex.BUBADDR || "",
-    roadAddress: complex.NEWADDRESS || "",
-    dong: complex.BUBADDR_SHORT || "",
+    propertyType: pick.SLND_PERTY_NM || "아파트",
+    address: pick.JUSO_ARNO || pick.BUBADDR || "",
+    roadAddress: pick.NEWADDRESS || (meta ? meta["신주소"] || "" : ""),
+    dong: pick.BUBADDR_SHORT || "",
     areaM2: Number(type["전용면적"]) || null,
     supplyM2: Number(type["공급면적"]) || null,
     pyeong: type["전용면적평"] ? String(type["전용면적평"]) : "",
     supplyPyeong: type["공급면적평"] ? String(type["공급면적평"]) : "",
     typeName: type["주택형타입내용"] || "",
-    households: Number(type["세대수"] || complex.THS_NUM) || null,
+    households: Number(type["세대수"] || pick.THS_NUM) || null,
     typeHouseholds: Number(type["세대수"]) || null,
-    totalHouseholds: Number(complex.THS_NUM) || null,
-    buildYear: Number(String(complex.MVIHS_DATE || "").slice(0, 4)) || null,
+    totalHouseholds: Number(pick.THS_NUM) || null,
+    buildYear: Number(String(pick.MVIHS_DATE || "").slice(0, 4)) || null,
     low: Number(type["매매하한가"]) || 0,
     general: Number(type["매매일반거래가"]) || 0,
     high: Number(type["매매상한가"]) || 0,

@@ -62,6 +62,72 @@ function tokenMatches(region, token) {
   return false;
 }
 
+/* 시도 전체 이름 — KB부동산 단지 주소("경기도 이천시 창전동 1-2")에서 시도를 알아낼 때 쓴다.
+   접두 2글자로 비교하므로 "강원도"↔"강원특별자치도", "전북도"↔"전북특별자치도" 같은 표기 차이는 걸러진다. */
+export const SIDO_FULL_NAMES = [
+  "서울특별시",
+  "부산광역시",
+  "대구광역시",
+  "인천광역시",
+  "광주광역시",
+  "대전광역시",
+  "울산광역시",
+  "세종특별자치시",
+  "경기도",
+  "강원도",
+  "강원특별자치도",
+  "충청북도",
+  "충청남도",
+  "전라북도",
+  "전북특별자치도",
+  "전라남도",
+  "전남광주통합특별시",
+  "경상북도",
+  "경상남도",
+  "제주특별자치도"
+];
+
+function compactText(value) {
+  return String(value || "").replace(/\s+/g, "");
+}
+
+/** 주소 문자열에 적힌 시도 이름(가장 긴 것) — 없으면 "" */
+export function sidoNameOf(text) {
+  const t = compactText(text);
+  if (!t) return "";
+  const hits = SIDO_FULL_NAMES.filter((n) => t.includes(n));
+  if (!hits.length) return "";
+  return hits.sort((a, b) => b.length - a.length)[0];
+}
+
+/**
+ * 두 주소가 같은 시도인지 (한쪽에 시도 표기가 없으면 판단하지 않고 true).
+ */
+export function sameSido(a, b) {
+  const sa = sidoNameOf(a);
+  const sb = sidoNameOf(b);
+  if (!sa || !sb) return true;
+  return sa.slice(0, 2) === sb.slice(0, 2);
+}
+
+/**
+ * KB부동산 단지 주소가 그 시군구(region)의 단지인지 — 시/군/구 이름이 모두 들어 있고
+ * 시도가 어긋나지 않아야 한다. 다른 지역 동명 단지를 끌어오지 않게 하는 1차 관문.
+ */
+export function regionMatchesAddress(region, address) {
+  if (!region || !address) return false;
+  const t = compactText(address);
+  if (!t) return false;
+  const parts = String(region.name || "")
+    .split(" ")
+    .filter(Boolean)
+    .map((p) => compactText(p));
+  if (!parts.length || !parts.every((p) => t.includes(p))) return false;
+  const sido = sidoNameOf(address);
+  if (sido && region.sido && sido.slice(0, 2) !== compactText(region.sido).slice(0, 2)) return false;
+  return true;
+}
+
 /**
  * 주소로 시군구 지역을 찾는다.
  * @returns {{code:string,sido:string,name:string,lat:number,lng:number}|null}
