@@ -8,7 +8,7 @@
  * 읽고-고쳐-쓰기 경합이 없다. Blob 이 없거나 실패해도 결제 흐름은 멈추지 않는다.
  *
  * kind: "support" 인 기록은 support/orders/ 아래에 따로 남는다 — 응원 결제 금액을
- *       서버가 확인하는 근거(/api/support-paid)로만 쓴다.
+ *       서버가 확인하는 근거(/api/payapp?check=주문번호)로만 쓴다.
  */
 
 const PREFIX = "books/orders/";

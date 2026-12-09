@@ -272,7 +272,7 @@ export default async function handler(req, res) {
 
     /* 후원 금액은 서버가 확인한 것만 붙인다.
        claim = "<주문번호>.<금액>.<서명>" — /api/payapp 이 돌아올 주소에 서명해 붙인 표식이거나,
-       /api/support-paid 가 결제 기록을 확인해 준 값이다. 서명이 없거나 맞지 않으면 주문
+       /api/payapp?check=주문번호 가 결제 기록을 확인해 준 값이다. 서명이 없거나 맞지 않으면 주문
        기록에서 결제완료·같은 금액인지 한 번 더 본다. 브라우저가 그냥 보낸 amount 만으로는
        배지를 붙이지 않는다(예전에는 누구나 금액을 적어 배지를 달 수 있었다). */
     let amount = 0;

@@ -12,7 +12,12 @@
  *   응답: { ok:true, payurl, qrurl, mul_no, orderId }
  *         { ok:false, code, message }  (페이앱이 거절한 사유를 그대로 message 에 담는다)
  *
- *   GET /api/payapp  → 설정 점검(키가 서버에 있는지만 알려 준다. 값은 절대 내보내지 않는다)
+ *   GET /api/payapp                  → 설정 점검(키가 서버에 있는지만 알려 준다. 값은 절대 내보내지 않는다)
+ *   GET /api/payapp?check=<주문번호>  → 응원 결제 확인 — 페이앱 웹훅이 남긴 주문 기록으로 결제완료 여부와
+ *        { ok:true, paid:true, amount, o, claim } / { ok:true, paid:false, code }
+ *        금액을 알려 준다. 브라우저가 매출전표 [확인]을 누르지 않고 돌아와 주소에 금액이 없을 때
+ *        support.html 이 결제 전에 적어 둔 주문번호로 부른다. claim 은 댓글 등록 때 쓸 표식.
+ *        (서버리스 함수 수 제한 때문에 따로 만들지 않고 이 함수의 GET 에 붙였다)
  *
  * 페이앱 규칙: payrequest 는 userid·goodname·price·recvphone 만 있으면 결제창이 만들어진다.
  * linkkey/linkval 은 웹훅(/api/payapp-feedback) 검증에만 쓴다. 키는 Vercel 환경변수에만 둔다.
@@ -20,7 +25,8 @@
 
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
 import { API_BASE, normalizeItems, priceFor, signReturn } from "./_lib/books.js";
-import { withPayMark } from "./_lib/payclaim.js";
+import { withPayMark, orderTime, signPay } from "./_lib/payclaim.js";
+import { loadOrder } from "./_lib/orders.js";
 
 const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
 const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
@@ -124,6 +130,32 @@ export default async function handler(req, res) {
 
   /* 설정 점검용 — 비밀값은 내보내지 않는다. */
   if (req.method === "GET") {
+    const check = String(new URL(req.url, "https://zlbu-auction-api.vercel.app").searchParams.get("check") || "").trim();
+    if (check) {
+      /* 응원 결제 확인 — 이 서버가 만든 주문번호만, 결제 후 한 달 안에만 답한다. */
+      const issued = orderTime(check);
+      if (!/^[a-zA-Z0-9_-]{6,64}$/.test(check) || !issued || Date.now() - issued > 30 * 24 * 60 * 60 * 1000) {
+        return sendJson(req, res, 200, { ok: true, paid: false, code: "NOT_FOUND" });
+      }
+      const rec = await loadOrder(check, "support");
+      if (!rec) return sendJson(req, res, 200, { ok: true, paid: false, code: "NOT_FOUND" });
+      const state = String(rec.state || "");
+      const paidAmount = Math.floor(Number(rec.price) || 0);
+      if (state !== "4") return sendJson(req, res, 200, { ok: true, paid: false, code: "PENDING", state });
+      if (paidAmount < MIN_PRICE || paidAmount > MAX_PRICE) {
+        return sendJson(req, res, 200, { ok: true, paid: false, code: "AMOUNT_INVALID" });
+      }
+      return sendJson(req, res, 200, {
+        ok: true,
+        paid: true,
+        amount: paidAmount,
+        o: check,
+        claim: `${check}.${paidAmount}.${signPay(check, paidAmount)}`,
+        at: rec.savedAt || null,
+        payDate: rec.payDate || null
+      });
+    }
+
     return sendJson(req, res, 200, {
       ok: true,
       service: "zlbu-payapp",
