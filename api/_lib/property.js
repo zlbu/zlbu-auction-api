@@ -241,7 +241,8 @@ export async function profileProperty({ address, aptName, area, floor, months = 
       source: areaSource
     },
     floor: Number(floor) || null,
-    buildYear: buildYear || (kb && kb.buildYear) || null,
+    /* 준공년도는 KB가 확인해 준 단지 값이 가장 정확하다(실거래의 건축년도는 동명 다른 단지일 수 있다) */
+    buildYear: (kb && kb.buildYear) || buildYear || null,
     households,
     trades3m,
     latestTrade: latest
