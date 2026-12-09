@@ -34,9 +34,9 @@
   "auction30": {
     "title": "경매 전과정 실전 30쪽 템플릿",
     "pages": 30,
-    "bytes": 616861,
+    "bytes": 616151,
     "blob": "auction30.pdf.enc",
-    "blobBytes": 616889,
-    "sha256": "741e59f6a03728f4d0d304641d1ce40b99d0ccf35b07cd75c55d4ce65ab86f55"
+    "blobBytes": 616179,
+    "sha256": "16fab5fd57f6d7f985f72b1eadbbfeab2e0dc7aa6c75dcab7f0ab36bffffbbe9"
   }
 }
