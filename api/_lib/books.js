@@ -21,6 +21,8 @@ export const BOOKS = {
   "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 },
   /* 2026-12-08 만든 30쪽 실전 핸드북 — 단권 3,000원(표지 포함 30쪽) */
   auction30: { title: "경매 전과정 실전 30쪽 템플릿", price: 3000, file: "auction30.pdf.enc", pages: 30 },
+  /* 2026-12-09 만든 계약서 10종 + 작성법 — 단권 3,000원(표지 포함 83쪽) */
+  contracts10: { title: "계약서 템플릿 10종 + 작성법", price: 3000, file: "contracts10.pdf.enc", pages: 83 },
   /* 2026-12-09 셀프등기 자동완성 3종 세트 — 엑셀 3개 + 수정내역서를 ZIP 한 파일로(10,000원).
      kind: "zip" 이면 내려받을 때 application/zip 으로, 파일 이름도 .zip 으로 나간다. */
   selfreg3: { title: "셀프등기 자동완성 3종 세트", price: 10000, file: "selfreg3.zip.enc", pages: 0, kind: "zip" }

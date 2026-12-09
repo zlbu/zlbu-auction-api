@@ -47,5 +47,13 @@
     "blobBytes": 154028,
     "kind": "zip",
     "sha256": "75a9c14ea1e0a8174459a2cda32b8ca03087af7c711a161381976aacbeee6dd3"
+  },
+  "contracts10": {
+    "title": "계약서 템플릿 10종 + 작성법",
+    "pages": 83,
+    "bytes": 822678,
+    "blob": "contracts10.pdf.enc",
+    "blobBytes": 822706,
+    "sha256": "07b005a90ad221edb00af12dc1b7d1ea37d0cfc569b038ec771e854ce1e1cabe"
   }
 }

@@ -225,6 +225,31 @@ const payapp = (await import("../api/payapp.js")).default;
 }
 {
   const res = mockRes();
+  await payapp(req("/api/payapp", "POST", { items: ["contracts10"], phone: "01012345678" }), res);
+  const j = JSON.parse(String(res.body));
+  const sent = new URLSearchParams(calls[calls.length - 1].body);
+  check("계약서 10종 단권 3,000원", j.price === 3000, JSON.stringify(j));
+  check("계약서 10종 상품명", /계약서 템플릿 10종/.test(sent.get("goodname")), sent.get("goodname"));
+  check("계약서 10종 returnurl", /b=contracts10/.test(sent.get("returnurl")), sent.get("returnurl"));
+}
+{
+  const sc = signReturn("zlbu20261209150000010", ["contracts10"]);
+  const urlc = `/api/book-return?o=zlbu20261209150000010&b=contracts10&e=${sc.exp}&s=${sc.sig}`;
+  process.env.PAYAPP_LINKVAL = "";
+  const res = mockRes();
+  await bookReturn(
+    req(urlc, "POST", { userid: "zlbuzlbu", pay_state: "4", price: "3000", mul_no: "301", pay_date: "20261209150100", pay_type: "1" }),
+    res
+  );
+  const loc = res.headers.location || "";
+  check("계약서 10종 결제완료 → 다운로드 토큰", /books\.html\?paid=1&t=/.test(loc) && /b=contracts10/.test(loc), loc);
+  const tc = (loc.match(/[?&]t=([^&]+)/) || [])[1];
+  const dl = mockRes();
+  await download(req("/api/book-download?t=" + tc + "&i=contracts10"), dl);
+  check("계약서 10종 PDF 내려받기", dl.statusCode === 200 && dl.body.length === fs.readFileSync(path.join(srcDir, "contracts10.pdf")).length, String(dl.statusCode));
+}
+{
+  const res = mockRes();
   await payapp(req("/api/payapp", "POST", { items: "1eok", phone: "01012345678" }), res);
   const j = JSON.parse(String(res.body));
   const sent = new URLSearchParams(calls[calls.length - 1].body);
