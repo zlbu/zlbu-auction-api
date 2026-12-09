@@ -51,10 +51,10 @@
   "contracts10": {
     "title": "계약서 템플릿 10종 + 작성법",
     "pages": 92,
-    "bytes": 848610,
+    "bytes": 848606,
     "blob": "contracts10.pdf.enc",
-    "blobBytes": 848638,
-    "sha256": "0dc5a84d958a7fc9574fa92c63be90ad24bd282fd78584ca1f44024547f8e41e"
+    "blobBytes": 848634,
+    "sha256": "8a88586c1f37f17b129b2280bd49ccf75986bc489d2eefc2326982b15a2471d9"
   },
   "bonus3": {
     "title": "보너스 도구 3종",
