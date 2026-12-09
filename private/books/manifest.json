@@ -55,5 +55,14 @@
     "blob": "contracts10.pdf.enc",
     "blobBytes": 822706,
     "sha256": "07b005a90ad221edb00af12dc1b7d1ea37d0cfc569b038ec771e854ce1e1cabe"
+  },
+  "bonus3": {
+    "title": "보너스 도구 3종",
+    "pages": 0,
+    "bytes": 367688,
+    "blob": "bonus3.zip.enc",
+    "blobBytes": 367716,
+    "kind": "zip",
+    "sha256": "ef1670ce512ea56bb36374cd6588fcfbe2013ab9c03cbfe31385e00e5367902f"
   }
 }

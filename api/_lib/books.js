@@ -25,7 +25,11 @@ export const BOOKS = {
   contracts10: { title: "계약서 템플릿 10종 + 작성법", price: 3000, file: "contracts10.pdf.enc", pages: 83 },
   /* 2026-12-09 셀프등기 자동완성 3종 세트 — 엑셀 3개 + 수정내역서를 ZIP 한 파일로(10,000원).
      kind: "zip" 이면 내려받을 때 application/zip 으로, 파일 이름도 .zip 으로 나간다. */
-  selfreg3: { title: "셀프등기 자동완성 3종 세트", price: 10000, file: "selfreg3.zip.enc", pages: 0, kind: "zip" }
+  selfreg3: { title: "셀프등기 자동완성 3종 세트", price: 10000, file: "selfreg3.zip.enc", pages: 0, kind: "zip" },
+  /* 2026-12-09 근육 2부작 세트 보너스 — 셀프등기 체크리스트 20항목(PDF) · 경매 임장표(XLSX) ·
+     2부작 워크북·90일 달력(PDF) 세 개를 ZIP 한 파일로.
+     단독 판매하지 않는다(bundleOnly). 세트(경매근육+임대근육) 주문이면 다운로드 목록에 자동으로 붙는다. */
+  bonus3: { title: "보너스 도구 3종", price: 0, file: "bonus3.zip.enc", pages: 0, kind: "zip", bundleOnly: true }
 };
 
 /* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */
@@ -34,6 +38,11 @@ const SET_MEMBERS = ["gyeongmae", "imdae"];
 
 export function isBook(id) {
   return Object.prototype.hasOwnProperty.call(BOOKS, id) && id !== "set";
+}
+
+/* 단독으로 팔지 않는 상품(세트 보너스)인지 */
+export function isBundleOnly(id) {
+  return !!(BOOKS[id] && BOOKS[id].bundleOnly);
 }
 
 /** books.html 이 보낸 items 를 검증한다. 모르는 id 가 하나라도 있으면 null. */
@@ -49,9 +58,13 @@ export function normalizeItems(raw) {
       for (const m of SET_MEMBERS) if (!out.includes(m)) out.push(m);
       continue;
     }
+    /* 보너스는 세트에만 따라붙는다 — 따로 보내면 무시한다(0원 상품을 단독으로 사지 못하게). */
+    if (BOOKS[id] && BOOKS[id].bundleOnly) continue;
     if (!isBook(id)) return null;
     if (!out.includes(id)) out.push(id);
   }
+  /* 두 권을 함께(세트 할인과 같은 조건) 사면 보너스 도구도 같이 받는다. */
+  if (out.includes("gyeongmae") && out.includes("imdae")) out.push("bonus3");
   return out.length ? out : null;
 }
 
@@ -59,7 +72,10 @@ export function normalizeItems(raw) {
 export function priceFor(ids) {
   const list = (ids || []).filter(isBook);
   let sum = 0;
-  for (const id of list) sum += BOOKS[id].price;
+  for (const id of list) {
+    if (isBundleOnly(id)) continue;          // 보너스는 값이 0 — 합계에서 뺀다
+    sum += BOOKS[id].price;
+  }
   let discount = 0;
   if (list.includes("gyeongmae") && list.includes("imdae")) {
     discount = SET_PRICE - (BOOKS.gyeongmae.price + BOOKS.imdae.price);
