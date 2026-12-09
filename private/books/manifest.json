@@ -59,10 +59,10 @@
   "bonus3": {
     "title": "보너스 도구 3종",
     "pages": 0,
-    "bytes": 367688,
+    "bytes": 367565,
     "blob": "bonus3.zip.enc",
-    "blobBytes": 367716,
+    "blobBytes": 367593,
     "kind": "zip",
-    "sha256": "ef1670ce512ea56bb36374cd6588fcfbe2013ab9c03cbfe31385e00e5367902f"
+    "sha256": "e93669cea4a8c086bb841c56bb41e14174b1c0fcfcc51d23cb9df981b1240cba"
   }
 }
