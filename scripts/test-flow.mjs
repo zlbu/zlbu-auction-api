@@ -200,6 +200,31 @@ const payapp = (await import("../api/payapp.js")).default;
 }
 {
   const res = mockRes();
+  await payapp(req("/api/payapp", "POST", { items: ["auction30"], phone: "01012345678" }), res);
+  const j = JSON.parse(String(res.body));
+  const sent = new URLSearchParams(calls[calls.length - 1].body);
+  check("30쪽 템플릿 단권 3,000원", j.price === 3000, JSON.stringify(j));
+  check("30쪽 템플릿 상품명", /경매 전과정 실전 30쪽 템플릿/.test(sent.get("goodname")), sent.get("goodname"));
+  check("30쪽 템플릿 returnurl", /b=auction30/.test(sent.get("returnurl")), sent.get("returnurl"));
+}
+{
+  const s30 = signReturn("zlbu20261209140000030", ["auction30"]);
+  const url30 = `/api/book-return?o=zlbu20261209140000030&b=auction30&e=${s30.exp}&s=${s30.sig}`;
+  process.env.PAYAPP_LINKVAL = "";
+  const res = mockRes();
+  await bookReturn(
+    req(url30, "POST", { userid: "zlbuzlbu", pay_state: "4", price: "3000", mul_no: "300", pay_date: "20261209140100", pay_type: "1" }),
+    res
+  );
+  const loc = res.headers.location || "";
+  check("30쪽 템플릿 결제완료 → 다운로드 토큰", /books\.html\?paid=1&t=/.test(loc) && /b=auction30/.test(loc), loc);
+  const t30 = (loc.match(/[?&]t=([^&]+)/) || [])[1];
+  const dl = mockRes();
+  await download(req("/api/book-download?t=" + t30 + "&i=auction30"), dl);
+  check("30쪽 템플릿 PDF 내려받기", dl.statusCode === 200 && dl.body.length === fs.readFileSync(path.join(srcDir, "auction30.pdf")).length, String(dl.statusCode));
+}
+{
+  const res = mockRes();
   await payapp(req("/api/payapp", "POST", { items: "1eok", phone: "01012345678" }), res);
   const j = JSON.parse(String(res.body));
   const sent = new URLSearchParams(calls[calls.length - 1].body);
