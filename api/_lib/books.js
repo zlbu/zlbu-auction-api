@@ -26,15 +26,23 @@ export const BOOKS = {
   /* 2026-12-09 셀프등기 자동완성 3종 세트 — 엑셀 3개 + 수정내역서를 ZIP 한 파일로(10,000원).
      kind: "zip" 이면 내려받을 때 application/zip 으로, 파일 이름도 .zip 으로 나간다. */
   selfreg3: { title: "셀프등기 자동완성 3종 세트", price: 10000, file: "selfreg3.zip.enc", pages: 0, kind: "zip" },
-  /* 2026-12-09 근육 2부작 세트 보너스 — 셀프등기 체크리스트 20항목(PDF) · 경매 임장표(XLSX) ·
+  /* 2026-12-09 도구 3종 — 셀프등기 체크리스트 20항목(PDF) · 경매 임장표(XLSX) ·
      2부작 워크북·90일 달력(PDF) 세 개를 ZIP 한 파일로.
-     단독 판매하지 않는다(bundleOnly). 세트(경매근육+임대근육) 주문이면 다운로드 목록에 자동으로 붙는다. */
-  bonus3: { title: "보너스 도구 3종", price: 0, file: "bonus3.zip.enc", pages: 0, kind: "zip", bundleOnly: true }
+     2026-12-09부터 단독 5,000원 판매. 세트(경매근육+임대근육)·실행팩에는 값 없이 따라온다. */
+  bonus3: { title: "체크리스트·임장표·90일 달력 3종", price: 5000, file: "bonus3.zip.enc", pages: 0, kind: "zip" }
 };
 
 /* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */
 const SET_PRICE = 11000;
 const SET_MEMBERS = ["gyeongmae", "imdae"];
+
+/* 실행팩 — 세트(2부작 + 보너스 3종) + 계약서 10종 + 셀프등기 3종.
+   따로 담으면 11,000(세트) + 5,000(도구 3종) + 3,000(계약서) + 10,000(등기 3종) = 29,000원인데
+   실행팩은 19,000원.
+   세트와 같이 id 하나("pack")로 받아 구성품 5개로 펼친다 — 결제 뒤 다운로드 목록에
+   경매근육 PDF·임대근육 PDF·보너스 ZIP·계약서 PDF·등기 ZIP 다섯 개가 그대로 뜬다. */
+export const PACK_PRICE = 19000;
+export const PACK_MEMBERS = ["gyeongmae", "imdae", "bonus3", "contracts10", "selfreg3"];
 
 export function isBook(id) {
   return Object.prototype.hasOwnProperty.call(BOOKS, id) && id !== "set";
@@ -45,7 +53,8 @@ export function isBundleOnly(id) {
   return !!(BOOKS[id] && BOOKS[id].bundleOnly);
 }
 
-/** books.html 이 보낸 items 를 검증한다. 모르는 id 가 하나라도 있으면 null. */
+/** books.html 이 보낸 items 를 검증한다. 모르는 id 가 하나라도 있으면 null.
+ *  "set" · "pack" 은 하나의 id 로 받아 구성품으로 펼친다. */
 export function normalizeItems(raw) {
   let list = raw;
   if (typeof list === "string") list = list.split(/[,+\s]+/);
@@ -58,34 +67,49 @@ export function normalizeItems(raw) {
       for (const m of SET_MEMBERS) if (!out.includes(m)) out.push(m);
       continue;
     }
-    /* 보너스는 세트에만 따라붙는다 — 따로 보내면 무시한다(0원 상품을 단독으로 사지 못하게). */
+    if (id === "pack") {
+      for (const m of PACK_MEMBERS) if (!out.includes(m)) out.push(m);
+      continue;
+    }
+    /* 단독으로 팔지 않는 상품(지금은 없다 — bonus3 은 2026-12-09부터 단독 5,000원)은 건너뛴다. */
     if (BOOKS[id] && BOOKS[id].bundleOnly) continue;
     if (!isBook(id)) return null;
     if (!out.includes(id)) out.push(id);
   }
-  /* 두 권을 함께(세트 할인과 같은 조건) 사면 보너스 도구도 같이 받는다. */
-  if (out.includes("gyeongmae") && out.includes("imdae")) out.push("bonus3");
+  /* 두 권을 함께(세트 할인과 같은 조건) 사면 도구 3종도 같이 받는다. */
+  if (out.includes("gyeongmae") && out.includes("imdae") && !out.includes("bonus3")) out.push("bonus3");
   return out.length ? out : null;
 }
 
-/** 금액 계산 — 세트(경매+임대)를 함께 담으면 11,000원. */
+/** 실행팩 구성(경매근육·임대근육·보너스·계약서 10종·셀프등기 3종)이 모두 담겼는지.
+ *  pack 으로 사도, 구성품을 하나씩 담아도 같은 구성이면 실행팩 값이 된다. */
+export function isPackSet(ids) {
+  const list = ids || [];
+  return PACK_MEMBERS.every((id) => list.includes(id));
+}
+
+/** 금액 계산 — 세트(경매+임대)를 함께 담으면 11,000원, 실행팩 구성이면 19,000원.
+ *  도구 3종(bonus3)은 세트·실행팩에 넣으면 값이 붙지 않고, 따로 사면 5,000원이다. */
 export function priceFor(ids) {
   const list = (ids || []).filter(isBook);
+  const titles = list.map((id) => BOOKS[id].title);
+
+  /* 실행팩 — 정가 29,000원(세트 11,000 + 도구 3종 5,000 + 계약서 3,000 + 등기 3종 10,000)에서 19,000원. */
+  if (isPackSet(list)) {
+    const packSum = SET_PRICE + BOOKS.bonus3.price + BOOKS.contracts10.price + BOOKS.selfreg3.price;
+    return { total: PACK_PRICE, sum: packSum, discount: PACK_PRICE - packSum, titles };
+  }
+
+  /* 세트(경매+임대)를 함께 담으면 두 권은 세트 값 — 도구 3종은 값 없이 따라온다. */
+  const hasSet = list.includes("gyeongmae") && list.includes("imdae");
   let sum = 0;
   for (const id of list) {
-    if (isBundleOnly(id)) continue;          // 보너스는 값이 0 — 합계에서 뺀다
+    if (hasSet && id === "bonus3") continue;   // 세트에 딸려 오는 도구 3종은 값이 없다
     sum += BOOKS[id].price;
   }
   let discount = 0;
-  if (list.includes("gyeongmae") && list.includes("imdae")) {
-    discount = SET_PRICE - (BOOKS.gyeongmae.price + BOOKS.imdae.price);
-  }
-  return {
-    total: sum + discount,
-    sum,
-    discount,
-    titles: list.map((id) => BOOKS[id].title)
-  };
+  if (hasSet) discount = SET_PRICE - (BOOKS.gyeongmae.price + BOOKS.imdae.price);
+  return { total: sum + discount, sum, discount, titles };
 }
 
 /* ---------------------------------------------------------------

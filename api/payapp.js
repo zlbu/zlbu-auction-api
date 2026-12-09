@@ -24,7 +24,7 @@
  */
 
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
-import { API_BASE, normalizeItems, priceFor, signReturn, kindOf, isBundleOnly } from "./_lib/books.js";
+import { API_BASE, normalizeItems, priceFor, signReturn, kindOf, isBundleOnly, isPackSet } from "./_lib/books.js";
 import { withPayMark, orderTime, signPay } from "./_lib/payclaim.js";
 import { loadOrder } from "./_lib/orders.js";
 
@@ -250,9 +250,13 @@ export default async function handler(req, res) {
   }
   const recvphone = phone || RECVPHONE_FALLBACK;
 
+  /* 상품명 — 페이앱 결제창·영수증에 그대로 보인다. 실행팩은 다섯 개 이름을 다 이어 붙이면
+     잘리므로 구성이 보이는 짧은 이름을 쓴다. */
   const goodname = items
-    ? ((items.every((id) => !isBundleOnly(id) && kindOf(id) === "zip") ? "즐부 도구 " : "즐부 전자책 ") +
-       priceFor(items).titles.join("·")).slice(0, 60)
+    ? (isPackSet(items)
+        ? "즐부 실행팩 — 2부작+계약서10+등기3"
+        : ((items.every((id) => !isBundleOnly(id) && kindOf(id) === "zip") ? "즐부 도구 " : "즐부 전자책 ") +
+           priceFor(items).titles.join("·"))).slice(0, 60)
     : cleanText(body.goodname, 60) || DEFAULT_GOODNAME;
 
   const methodRaw = String(body.method || "").trim().toLowerCase();
