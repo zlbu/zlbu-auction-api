@@ -106,8 +106,10 @@ export default async function handler(req, res) {
   const state = String(body.pay_state || "");
 
   if (!userOk || !valOk || !keyOk) {
-    /* 본문 값이 우리 설정과 달라도, 웹훅이 남긴 결제완료 기록이 있으면 그걸로 연다. */
-    const rec = await paidRecord(orderId, ids, body);
+    /* 본문 값이 우리 설정과 달라도, 웹훅이 남긴 결제완료 기록이 있으면 그걸로 연다.
+       단, 본문이 '취소·대기'를 분명히 말한 경우는 그대로 받아들인다(환불된 주문을 열지 않는다). */
+    const notPaid = ["8", "9", "10", "32", "64", "70", "71"].indexOf(state) >= 0;
+    const rec = notPaid ? null : await paidRecord(orderId, ids, body);
     console.warn(
       rec ? "[book-return] 링크 값 불일치 — 결제 기록으로 내려받기 발급" : "[book-return] 검증 실패 — 결제 기록 확인 필요",
       {
@@ -121,6 +123,9 @@ export default async function handler(req, res) {
       }
     );
     if (rec) return doneRedirect(res, orderId, ids, rec);
+    if (notPaid) {
+      return redirect(res, `${SITE}/books.html?paid=1&payfail=${encodeURIComponent(state)}&o=${encodeURIComponent(orderId)}`);
+    }
     return checkingRedirect(res, orderId, ids, exp, sig);
   }
 
