@@ -23,13 +23,15 @@ fs.mkdirSync(outDir, { recursive: true });
 
 const manifest = {};
 for (const [id, book] of Object.entries(BOOKS)) {
-  const src = path.join(srcDir, id + ".pdf");
+  const kind = book.kind === "zip" ? "zip" : "pdf";
+  const src = path.join(srcDir, id + "." + kind);
   if (!fs.existsSync(src)) {
     console.warn("skip (없음):", src);
     continue;
   }
   const pdf = fs.readFileSync(src);
-  if (pdf.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 가 아닙니다: " + src);
+  if (kind === "pdf" && pdf.subarray(0, 5).toString() !== "%PDF-") throw new Error("PDF 가 아닙니다: " + src);
+  if (kind === "zip" && pdf.subarray(0, 2).toString() !== "PK") throw new Error("ZIP 이 아닙니다: " + src);
   const enc = encryptBuffer(pdf);
   const out = path.join(outDir, book.file);
   fs.writeFileSync(out, enc);

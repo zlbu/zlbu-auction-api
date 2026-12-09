@@ -24,7 +24,7 @@
  */
 
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
-import { API_BASE, normalizeItems, priceFor, signReturn } from "./_lib/books.js";
+import { API_BASE, normalizeItems, priceFor, signReturn, kindOf } from "./_lib/books.js";
 import { withPayMark, orderTime, signPay } from "./_lib/payclaim.js";
 import { loadOrder } from "./_lib/orders.js";
 
@@ -251,7 +251,8 @@ export default async function handler(req, res) {
   const recvphone = phone || RECVPHONE_FALLBACK;
 
   const goodname = items
-    ? ("즐부 전자책 " + priceFor(items).titles.join("·")).slice(0, 60)
+    ? ((items.some((id) => kindOf(id) === "zip") ? "즐부 도구 " : "즐부 전자책 ") +
+       priceFor(items).titles.join("·")).slice(0, 60)
     : cleanText(body.goodname, 60) || DEFAULT_GOODNAME;
 
   const methodRaw = String(body.method || "").trim().toLowerCase();

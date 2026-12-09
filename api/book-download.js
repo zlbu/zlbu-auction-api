@@ -1,11 +1,11 @@
-/* 즐부 전자책 — 결제 확인된 다운로드 토큰으로만 PDF 를 내려 준다
+/* 즐부 전자책·도구 — 결제 확인된 다운로드 토큰으로만 파일을 내려 준다
  *
- *   GET /api/book-download?t=<토큰>&i=<책id>       → PDF 파일(application/pdf, attachment)
+ *   GET /api/book-download?t=<토큰>&i=<상품id>       → 파일(전자책 PDF / 도구 세트 ZIP)
  *   GET /api/book-download?t=<토큰>&info=1         → { ok, orderId, books:[{id,title}], exp }
  *   GET /api/book-download                         → { ok:false, code:"TOKEN_REQUIRED" } (403)
  *
  * 토큰은 /api/book-return 이 페이앱 결제를 확인한 뒤 발급한다(HMAC 서명, 기본 30일).
- * PDF 는 저장소에 암호문(private/books/*.enc)으로만 두고 여기서 풀어서 보낸다.
+ * 파일은 저장소에 암호문(private/books/*.enc)으로만 두고 여기서 풀어서 보낸다.
  */
 
 import fs from "node:fs";
@@ -15,6 +15,8 @@ import {
   decryptBuffer,
   blobPath,
   contentDisposition,
+  mimeFor,
+  kindOf,
   API_BASE
 } from "./_lib/books.js";
 import { handlePreflight, sendJson } from "./_lib/http.js";
@@ -89,9 +91,9 @@ export default async function handler(req, res) {
   }
 
   res.statusCode = 200;
-  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Type", mimeFor(id));
   res.setHeader("Content-Length", String(pdf.length));
-  res.setHeader("Content-Disposition", contentDisposition(BOOKS[id].title));
+  res.setHeader("Content-Disposition", contentDisposition(BOOKS[id].title, kindOf(id)));
   res.setHeader("Cache-Control", "private, no-store");
   res.setHeader("X-Book-Id", id);
   if (req.method === "HEAD") {

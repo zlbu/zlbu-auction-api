@@ -20,7 +20,10 @@ export const BOOKS = {
   am: { title: "아무것도 아닌 암(앎)", price: 7000, file: "am.pdf.enc", pages: 361 },
   "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 },
   /* 2026-12-08 만든 30쪽 실전 핸드북 — 단권 3,000원(표지 포함 30쪽) */
-  auction30: { title: "경매 전과정 실전 30쪽 템플릿", price: 3000, file: "auction30.pdf.enc", pages: 30 }
+  auction30: { title: "경매 전과정 실전 30쪽 템플릿", price: 3000, file: "auction30.pdf.enc", pages: 30 },
+  /* 2026-12-09 셀프등기 자동완성 3종 세트 — 엑셀 3개 + 수정내역서를 ZIP 한 파일로(10,000원).
+     kind: "zip" 이면 내려받을 때 application/zip 으로, 파일 이름도 .zip 으로 나간다. */
+  selfreg3: { title: "셀프등기 자동완성 3종 세트", price: 10000, file: "selfreg3.zip.enc", pages: 0, kind: "zip" }
 };
 
 /* 세트 — 두 권을 함께 담으면 자동 할인, 세트 상품으로 사도 같은 가격. */
@@ -178,9 +181,20 @@ export function blobPath(file) {
   return path.join(process.cwd(), "private", "books", file);
 }
 
-/** 내려받기 파일 이름 — 한글은 RFC 5987 로 보낸다. */
-export function contentDisposition(title) {
-  const ascii = "zlbu-book.pdf";
-  const utf8 = encodeURIComponent(`즐부_${title}.pdf`);
+/** 내려받기 파일 이름 — 한글은 RFC 5987 로 보낸다. kind: "pdf" | "zip" */
+export function contentDisposition(title, kind = "pdf") {
+  const ext = kind === "zip" ? "zip" : "pdf";
+  const ascii = `zlbu-book.${ext}`;
+  const utf8 = encodeURIComponent(`즐부_${title}.${ext}`);
   return `attachment; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
+/** 상품별 MIME — 전자책은 PDF, 도구 세트는 ZIP. */
+export function mimeFor(id) {
+  const kind = (BOOKS[id] && BOOKS[id].kind) || "pdf";
+  return kind === "zip" ? "application/zip" : "application/pdf";
+}
+
+export function kindOf(id) {
+  return (BOOKS[id] && BOOKS[id].kind) || "pdf";
 }

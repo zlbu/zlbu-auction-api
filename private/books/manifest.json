@@ -38,5 +38,14 @@
     "blob": "auction30.pdf.enc",
     "blobBytes": 616179,
     "sha256": "16fab5fd57f6d7f985f72b1eadbbfeab2e0dc7aa6c75dcab7f0ab36bffffbbe9"
+  },
+  "selfreg3": {
+    "title": "셀프등기 자동완성 3종 세트",
+    "pages": 0,
+    "bytes": 154000,
+    "blob": "selfreg3.zip.enc",
+    "blobBytes": 154028,
+    "kind": "zip",
+    "sha256": "75a9c14ea1e0a8174459a2cda32b8ca03087af7c711a161381976aacbeee6dd3"
   }
 }
