@@ -29,6 +29,11 @@ const DEFAULT_GOODNAME = "즐부 콘텐츠·도구 응원 패스";
 const MIN_PRICE = 1000;      // 페이앱 최소 결제금액
 const MAX_PRICE = 1000000;   // 실수로 큰 금액이 나가지 않도록 서버에서 막는다
 
+/* 페이앱은 recvphone 이 필수다(비우면 errno 70020).
+   후원은 번호를 적지 않고도 결제되도록, 비어 있으면 자리표시 번호로 요청한다.
+   smsuse=n 이라 이 번호로 문자가 나가지는 않는다. */
+const RECVPHONE_FALLBACK = "01000000000";
+
 /* openpaytype 허용값 — 페이앱 판매자 설정에 없는 수단은 페이앱이 state=0 으로 거절한다. */
 const METHODS = new Map([
   ["", ""],
@@ -174,14 +179,17 @@ export default async function handler(req, res) {
     });
   }
 
-  const phone = digits(body.phone);
-  if (!/^01[016789]\d{7,8}$/.test(phone)) {
+  /* 휴대폰 번호는 선택 — 비었으면 자리표시 번호로 보낸다. 형식이 틀리게 적힌 경우만 알려 준다. */
+  const phoneRaw = digits(body.phone);
+  const phone = /^01[016789]\d{7,8}$/.test(phoneRaw) ? phoneRaw : "";
+  if (phoneRaw && !phone) {
     return sendJson(req, res, 400, {
       ok: false,
       code: "PHONE_INVALID",
-      message: "페이앱 결제에는 구매자 휴대폰 번호가 필요합니다. 01012345678 형식으로 넣어 주세요."
+      message: "휴대폰 번호 형식이 올바르지 않습니다. 01012345678 처럼 적거나 비워 두세요."
     });
   }
+  const recvphone = phone || RECVPHONE_FALLBACK;
 
   const goodname = items
     ? ("즐부 전자책 " + priceFor(items).titles.join("·")).slice(0, 60)
@@ -216,7 +224,7 @@ export default async function handler(req, res) {
   params.set("userid", userid);
   params.set("goodname", goodname);
   params.set("price", String(price));
-  params.set("recvphone", phone);
+  params.set("recvphone", recvphone);
   params.set("var1", oid);
   params.set("var2", items ? "books:" + items.join(",").slice(0, 40) : cleanText(body.source, 20) || "hub");
   params.set("smsuse", "n");               // 결제 요청 문자는 보내지 않는다
