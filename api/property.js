@@ -5,14 +5,19 @@
      · q 가 주소/단지명이면 → 그대로 국토부 실거래가 + KB부동산 시세를 조회
    응답에는 면적(전용·공급)·준공년도·세대수·최근 3개월 실거래·KB시세가 들어갑니다.
 
+   한 사건에 물건이 여러 개면 itemNo(물건번호, 기본 1)로 그 물건의 주소·감정가·최저가를 뽑습니다.
+   q 끝에 "-2"·"물건2"를 붙여도 같은 뜻입니다.
+
    예)
      /api/property?q=2025타경6271&court=부산지법 동부지원
+     /api/property?q=2024타경6934&court=수원지법 여주지원&itemNo=2
+     /api/property?q=2024타경6934-2&court=수원지법 여주지원
      /api/property?q=남양주시 호평동 호평파라곤
      /api/property?q=경기도 남양주시 천마산로 65
 */
 
 import { handlePreflight, sendJson } from "./_lib/http.js";
-import { normalizeCaseNo, looksLikeCaseNo } from "./_lib/case.js";
+import { normalizeCaseNo, looksLikeCaseNo, splitItemSuffix } from "./_lib/case.js";
 import { searchCase, extractCaseInfo } from "./_lib/court.js";
 import { profileProperty, formatWon } from "./_lib/property.js";
 import { wonToManwon } from "./_lib/format.js";
@@ -29,9 +34,18 @@ export default async function handler(req, res) {
     Object.assign(params, body || {});
   }
 
-  const q = String(params.q || params.address || params.caseNo || "").trim();
+  /* "2024타경6934-2" 처럼 뒤에 붙은 물건번호는 사건번호에서 떼어 물건번호로 씁니다 */
+  const qSplit = splitItemSuffix(String(params.q || params.address || params.caseNo || "").trim());
+  const q = qSplit.caseNo;
   const court = String(params.court || "").trim();
   const areaInput = String(params.area || params.size || "").trim();
+  const paramItemNo =
+    parseInt(
+      String(
+        params.itemNo != null ? params.itemNo : params.objNo != null ? params.objNo : params.item || ""
+      ).replace(/[^0-9]/g, ""),
+      10
+    ) || 0;
 
   if (!q) {
     return sendJson(req, res, 400, {
@@ -42,7 +56,11 @@ export default async function handler(req, res) {
   }
 
   const isCase = looksLikeCaseNo(q);
+  /* 물건번호: 입력한 "-2" 접미사 > 넘겨받은 itemNo > 기본 1번 */
+  const itemNo = (isCase ? qSplit.itemNo : 0) || paramItemNo || 1;
   let caseInfo = null;
+  let caseItems = [];
+  let caseItemCount = 0;
   let caseError = null;
   let caseNo = "";
 
@@ -65,8 +83,30 @@ export default async function handler(req, res) {
     }
     try {
       const r = await searchCase({ courtName: court, caseNo });
-      if (r.ok) caseInfo = extractCaseInfo(r.raw).info;
-      else caseError = { code: r.code, message: r.message || "" };
+      if (r.ok) {
+        const extracted = extractCaseInfo(r.raw, itemNo);
+        caseItems = extracted.items || [];
+        caseItemCount = extracted.itemCount || 0;
+        if (!extracted.itemFound && caseItemCount > 0) {
+          /* 없는 물건번호 — 화면이 물건 선택지를 보여 줄 수 있게 목록을 같이 돌려 준다 */
+          return sendJson(
+            req,
+            res,
+            200,
+            {
+              ok: false,
+              code: "ITEM_NOT_FOUND",
+              message: `이 사건은 물건 ${caseItemCount}개입니다. 물건번호 ${itemNo}번은 없습니다 — 1~${caseItemCount}번 중에서 골라 주세요.`,
+              caseNo,
+              court: extracted.info?.court || court,
+              itemNo,
+              items: caseItems
+            },
+            60
+          );
+        }
+        caseInfo = extracted.info;
+      } else caseError = { code: r.code, message: r.message || "" };
     } catch (err) {
       caseError = { code: "INTERNAL", message: String(err && err.message ? err.message : err) };
     }
@@ -132,6 +172,9 @@ export default async function handler(req, res) {
         ? {
             caseNo: caseInfo.caseNo || caseNo,
             court: caseInfo.court || court,
+            objNo: caseInfo.objNo || itemNo,
+            itemCount: caseItemCount || 1,
+            items: caseItems,
             name: caseInfo.buildingName || "",
             address: { lot: caseInfo.address || "", road: caseInfo.road || "", building: caseInfo.building || "" },
             appraisal: {

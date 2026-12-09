@@ -8,6 +8,30 @@ export function normalizeCaseNo(input) {
   return `${m[1]}타경${String(Number(m[2]))}`;
 }
 
+/**
+ * "2024타경6934-2" · "2024타경6934 물건2" · "2024타경6934 2번" 처럼 뒤에 붙은 물건번호를 떼어 낸다.
+ * 접미사가 없으면 itemNo 는 0. (analyze.js 클라이언트의 splitItemSuffix 와 같은 규칙)
+ */
+export function splitItemSuffix(input) {
+  const s = String(input == null ? "" : input)
+    .replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))
+    .trim();
+  if (!s) return { caseNo: s, itemNo: 0 };
+
+  let m = s.match(/^(.*?)\s*물건\s*(\d{1,3})\s*번?$/);
+  if (m) return { caseNo: m[1].trim(), itemNo: parseInt(m[2], 10) || 0 };
+
+  m = s.match(/^(.*?[\d타경])\s*[-–_#·]\s*(\d{1,3})\s*번?$/);
+  if (m) {
+    const base = m[1].trim();
+    /* "2025-6271" 의 -6271 을 물건번호로 잘못 떼지 않도록 기준을 둔다 */
+    if (/타\s*경/.test(base) || base.replace(/\D/g, "").length >= 7) {
+      return { caseNo: base, itemNo: parseInt(m[2], 10) || 0 };
+    }
+  }
+  return { caseNo: s, itemNo: 0 };
+}
+
 /** 입력이 타경번호로 읽히는지 (숫자만 있는 값은 주소일 수 있으므로 7자리 이상만 인정) */
 export function looksLikeCaseNo(input) {
   const raw = String(input || "").trim();
