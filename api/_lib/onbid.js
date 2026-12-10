@@ -425,6 +425,7 @@ function readDetail(json) {
     appraisalOrg: "",
     appraiser: "",
     appraisedAt: "",
+    appraisalWon: 0,
     occupation: [],
     leases: [],
     registryRows: [],
@@ -447,10 +448,16 @@ function readDetail(json) {
   out.disposalOffice = text(paps.dlgtOrgNm);
   out.investigation = onbidDate(paps.prcvYmd);
 
-  const ev = asArray(json.apslEvlClgList)[0] || {};
+  const evList = asArray(json.apslEvlClgList);
+  const ev = evList[0] || {};
   out.appraisalOrg = text(ev.apslEvlOrgNm);
   out.appraiser = text(ev.apslApprNm);
   out.appraisedAt = onbidDate(ev.apslEvlYmd);
+  /* 신탁사·기타일반재산 공매는 최상위 apslEvlAmt가 비고 감정평가정보목록에만 금액이 있다 — 최대값을 감정가로 */
+  for (const a of evList) {
+    const w = num(a && a.apslEvlAmt);
+    if (w > out.appraisalWon) out.appraisalWon = w;
+  }
 
   /* 점유관계 — 누가 점유하는지, 보증금·전입·확정일자 (인수 여부의 핵심) */
   out.occupation = asArray(json.ocpyRelList)
@@ -633,16 +640,24 @@ export async function gongmaeReport(input = {}) {
   }
 
   const detail = readDetail(detailJson);
-  /* 화면이 함께 보낸 목록 항목(hint.raw)은 상세에 없는 값만 메운다 — 상세가 우선 */
+  /* 화면이 함께 보낸 목록 항목(hint.raw)은 상세에 없는 값만 메운다 — 상세가 우선.
+     단 상세가 빈 값("" "-")이나 코드값(pbctStatNm="0001")을 주면 목록값을 지우지 않는다. */
   const hintRaw = input.hint && input.hint.raw && typeof input.hint.raw === "object" ? input.hint.raw : {};
-  const src = { ...hintRaw, ...(detailJson ? flatten(detailJson) : {}) };
+  const src = { ...hintRaw };
+  const detailFlat = detailJson ? flatten(detailJson) : {};
+  for (const [k, v] of Object.entries(detailFlat)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v === "string" && (v.trim() === "" || v.trim() === "-")) continue;
+    if (/Nm$/.test(k) && /^\d{2,4}$/.test(String(v).trim())) continue;
+    src[k] = v;
+  }
 
   const name = text(src.onbidCltrNm) || text(src.cltrNm);
   const lotRegion = regionOf(src);
   const road = text(src.cltrRadr) || [text(src.rdnmSdNm), text(src.rdnmSggNm), text(src.rdnm), text(src.rdnmBldNo)]
     .filter(Boolean)
     .join(" ");
-  const appraisalWon = num(src.apslEvlAmt);
+  const appraisalWon = num(src.apslEvlAmt) || detail.appraisalWon;
   const minWon = num(src.lowstBidPrcIndctCont);
   const begin = onbidDateTime(src.cltrBidBgngDt);
   const end = onbidDateTime(src.cltrBidEndDt);
