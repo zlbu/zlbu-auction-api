@@ -670,6 +670,17 @@ export async function gongmaeReport(input = {}) {
   });
   warnings.push(...(price.warnings || []));
 
+  /* KB시세는 단지명 매칭이 틀리면 엉뚱한 단지 숫자가 붙는다 — 면적이 크게 다르면 버린다 */
+  let kbPrice = price.kbPrice;
+  let kbNote = price.kbNote || "";
+  if (kbPrice) {
+    const kbArea = Number(kbPrice.areaM2) || 0;
+    if (areaSqm && kbArea && Math.abs(kbArea - areaSqm) / areaSqm > 0.35) {
+      kbPrice = null;
+      kbNote = "KB시세 후보 단지의 면적이 이 물건과 달라 표시하지 않았습니다(단지명을 직접 확인해 주세요).";
+    }
+  }
+
   const registry = [];
   registry.push(
     `온비드 물건관리번호 ${text(src.cltrMngNo) || cltrMngNo}` +
@@ -690,8 +701,27 @@ export async function gongmaeReport(input = {}) {
   if (text(src.crtnYn) === "Y") registry.push("정정 내역이 있는 물건 — 공고 원문을 다시 확인하세요");
   if (text(src.rqstOrgNm)) registry.push(`의뢰기관 ${text(src.rqstOrgNm)}`);
   if (text(src.orgNm)) registry.push(`공고기관 ${text(src.orgNm)}`);
-  if (detail.appraisalOrg) registry.push(`감정평가기관 ${detail.appraisalOrg}`);
-  if (detail.allocation) registry.push(`배분요구 ${detail.allocation}`);
+  if (detail.appraisalOrg) {
+    registry.push(
+      `감정평가기관 ${detail.appraisalOrg}` +
+        (detail.appraiser ? ` · ${detail.appraiser}` : "") +
+        (detail.appraisedAt ? ` · ${detail.appraisedAt} 평가` : "")
+    );
+  }
+  /* 점유관계 — 공매 권리분석의 핵심(인수 여부·보증금) */
+  (detail.occupation.length ? detail.occupation : detail.leases).slice(0, 6).forEach((line) => {
+    registry.push(`점유 ${line}`);
+  });
+  /* 배분요구사항 — 이 종기까지 배분요구한 채권자만 배당을 받습니다 */
+  detail.allocation.slice(0, 5).forEach((line) => registry.push(`배분요구 ${line}`));
+  detail.registryRows.slice(0, 5).forEach((line) => registry.push(`등기 주요정보 ${line}`));
+  if (detail.landText) registry.push(`면적 상세 ${detail.landText}`);
+  if (detail.disposalOffice) registry.push(`처분청 ${detail.disposalOffice}`);
+  if (detail.firstAnnounce) registry.push(`최초공고 ${detail.firstAnnounce}`);
+  if (detail.investigation) registry.push(`점유현황 조사 ${detail.investigation}`);
+  detail.notes.slice(0, 4).forEach((line) => {
+    registry.push(line.length > 160 ? `${line.slice(0, 158)}…` : line);
+  });
 
   const item = {
     kind: "gongmae",
@@ -737,8 +767,8 @@ export async function gongmaeReport(input = {}) {
     },
     trades: price.trades,
     trades3m: price.trades3m,
-    kbPrice: price.kbPrice,
-    kbNote: price.kbNote,
+    kbPrice,
+    kbNote,
     volume12m: price.volume12m,
     volume: {
       total: price.volume12m == null ? 0 : price.volume12m,
@@ -763,7 +793,7 @@ export async function gongmaeReport(input = {}) {
       propertyType: propType,
       disposal: text(src.dspsMthodNm),
       bidType: text(src.bidDivNm),
-      bidMethod: text(src.bidMethodNm),
+      bidMethod: text(src.bidMthodNm),
       competition: text(src.cptnMthodNm),
       usage: [text(src.cltrUsgMclsCtgrNm), text(src.cltrUsgSclsCtgrNm)].filter(Boolean).join(" "),
       status: text(src.pbctStatNm),
