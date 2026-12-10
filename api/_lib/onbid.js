@@ -393,74 +393,161 @@ export async function searchOnbid(input = {}) {
 
 /* ---------------------------------------------------------------- 상세 */
 
-/** 상세 응답에서 이름이 확실하지 않은 값을 찾아낸다(스키마가 문서와 달라도 버티게). */
-function deepFind(root, keyPattern, depth = 0) {
-  if (!root || typeof root !== "object" || depth > 6) return undefined;
-  if (Array.isArray(root)) {
-    for (const item of root) {
-      const hit = deepFind(item, keyPattern, depth + 1);
-      if (hit !== undefined) return hit;
-    }
-    return undefined;
-  }
-  for (const [k, v] of Object.entries(root)) {
-    if (keyPattern.test(k) && v !== null && v !== "" && typeof v !== "object") return v;
-  }
-  for (const v of Object.values(root)) {
-    if (v && typeof v === "object") {
-      const hit = deepFind(v, keyPattern, depth + 1);
-      if (hit !== undefined) return hit;
-    }
-  }
-  return undefined;
+function asArray(v) {
+  if (!v) return [];
+  return Array.isArray(v) ? v.filter(Boolean) : [v].filter(Boolean);
 }
 
-function deepCollect(root, keyPattern, out = [], depth = 0) {
-  if (!root || typeof root !== "object" || depth > 6 || out.length >= 12) return out;
-  if (Array.isArray(root)) {
-    for (const item of root) deepCollect(item, keyPattern, out, depth + 1);
-    return out;
-  }
-  for (const [k, v] of Object.entries(root)) {
-    if (v && typeof v === "object") {
-      deepCollect(v, keyPattern, out, depth + 1);
-    } else if (keyPattern.test(k) && v !== null && v !== "" && v !== "-") {
-      out.push(String(v));
-    }
-  }
-  return out;
+function wonText(won) {
+  const n = num(won);
+  return n > 0 ? `${formatWon(wonToManwon(n))}원` : "";
 }
 
-/** 상세 응답 → 리포트에 덧붙일 값(없으면 빈 문자열) */
+/**
+ * 상세 응답 → 카드에 필요한 값 (가이드 「응답 메시지 명세」 기준)
+ *  · 점유관계 ocpyRelList · 임대차 leasInfList · 등기주요 rgstPrmrInfList
+ *  · 배분요구 dtbtRqrMtrsList · 공매재산명세서 papsInf(Object/Array 0..1)
+ */
 function readDetail(json) {
   const out = {
     bidDeposit: "",
     bidDepositWon: 0,
     appraisalOrg: "",
-    occupation: "",
-    allocation: "",
-    note: []
+    appraiser: "",
+    appraisedAt: "",
+    occupation: [],
+    leases: [],
+    registryRows: [],
+    allocation: [],
+    notes: [],
+    photos: [],
+    landText: "",
+    bldText: "",
+    minPriceText: "",
+    rateText: "",
+    firstAnnounce: "",
+    investigation: "",
+    disposalOffice: ""
   };
   if (!json) return out;
 
-  const depositWon = num(deepFind(json, /(bidDpos|dposAmt|dpstAmt|grntAmt|gwarnt|bidGrt|bndDpos)/i));
-  if (depositWon > 0) {
-    out.bidDepositWon = depositWon;
-    out.bidDeposit = formatWon(wonToManwon(depositWon));
+  const paps = asArray(json.papsInf)[0] || {};
+  out.bidDepositWon = num(paps.pbctTdps);
+  if (out.bidDepositWon) out.bidDeposit = formatWon(wonToManwon(out.bidDepositWon));
+  out.disposalOffice = text(paps.dlgtOrgNm);
+  out.investigation = onbidDate(paps.prcvYmd);
+
+  const ev = asArray(json.apslEvlClgList)[0] || {};
+  out.appraisalOrg = text(ev.apslEvlOrgNm);
+  out.appraiser = text(ev.apslApprNm);
+  out.appraisedAt = onbidDate(ev.apslEvlYmd);
+
+  /* 점유관계 — 누가 점유하는지, 보증금·전입·확정일자 (인수 여부의 핵심) */
+  out.occupation = asArray(json.ocpyRelList)
+    .map((o) => {
+      const bits = [];
+      const who = [text(o.ocpyRelCdNm), text(o.acpmPrptOcpyIrpsFlnm)].filter(Boolean).join(" ");
+      if (who) bits.push(who);
+      const dep = wonText(o.acpmGrteeAmt);
+      if (dep) bits.push("보증금 " + dep);
+      const rnt = wonText(o.rntAmt);
+      if (rnt) bits.push("차임 " + rnt);
+      const mvin = onbidDate(o.mvinYmd);
+      if (mvin) bits.push("전입 " + mvin);
+      const cfm = onbidDate(o.cfmtnYmd);
+      if (cfm) bits.push("확정 " + cfm);
+      return bits.join(" · ");
+    })
+    .filter(Boolean);
+
+  /* 감정평가서·배분요구서 기준 임대차 내역 */
+  out.leases = asArray(json.leasInfList)
+    .map((l) => {
+      const bits = [];
+      const who = [text(l.irstDivNm), text(l.cltrInprNm)].filter(Boolean).join(" ");
+      if (who) bits.push(who);
+      const dep = wonText(l.bidGrteeAmt);
+      if (dep) bits.push("보증금 " + dep);
+      const cfm = onbidDate(l.cfmtnYmd);
+      if (cfm) bits.push("확정 " + cfm);
+      return bits.join(" · ");
+    })
+    .filter(Boolean);
+
+  /* 배분요구사항목록 */
+  out.allocation = asArray(json.dtbtRqrMtrsList)
+    .map((d) => {
+      const bits = [];
+      if (text(d.rgtRelCdNm)) bits.push(text(d.rgtRelCdNm));
+      if (text(d.acpmPrptBondDclFlnm)) bits.push(text(d.acpmPrptBondDclFlnm));
+      const amt = wonText(d.dtbtRqrAmt) || wonText(d.bondDclrStngAmt);
+      if (amt) bits.push(amt);
+      if (text(d.dtbtRqrYn) === "Y") bits.push("배분요구함");
+      else if (text(d.dtbtRqrYn) === "N") bits.push("배분요구 없음");
+      return bits.join(" · ");
+    })
+    .filter(Boolean);
+
+  /* 등기사항증명서 주요정보 */
+  out.registryRows = asArray(json.rgstPrmrInfList)
+    .map((r) => {
+      const bits = [];
+      if (text(r.irstDivNm)) bits.push(text(r.irstDivNm));
+      if (text(r.cltrInprNm)) bits.push(text(r.cltrInprNm));
+      const amt = wonText(r.inprStngAmt);
+      if (amt) bits.push(amt);
+      const day = onbidDate(r.rgstYmd);
+      if (day) bits.push(day);
+      return bits.join(" · ");
+    })
+    .filter(Boolean);
+
+  out.notes = [
+    text(json.dsplVldCont),
+    text(json.purrQlfcCont),
+    text(json.pytnMtrsCont),
+    text(paps.pytnMtrsCont),
+    text(paps.ersrExclRgtCont),
+    text(paps.sttyEbrVldCont),
+    text(json.icdlCdtnCont),
+    text(json.utlzPscdCont),
+    text(json.cltrEtcCont),
+    text(paps.etcSmryCont)
+  ].filter((s) => s && s !== "-");
+
+  out.photos = asArray(json.potoUrlList)
+    .map((p) => text(p && p.urlAdr))
+    .filter(Boolean);
+
+  /* 면적 상세 — 토지/건물을 종별로 */
+  const sq = asArray(json.sqmsList).map((s) => {
+    const kind = text(s.clandCont);
+    const val = text(s.sqmsCont);
+    return kind && val ? `${kind} ${val}㎡` : "";
+  }).filter(Boolean);
+  out.landText = sq.join(" / ");
+
+  out.minPriceText = text(json.lowstBidPrcIndctCont);
+  out.rateText = num(json.apslPrcCtrsLowstBidRto) ? `${Math.round(num(json.apslPrcCtrsLowstBidRto))}%` : "";
+  out.firstAnnounce = onbidDate(json.frstPbancYmd);
+
+  /* 가장 큰 점유자 보증금 — 인수 부담을 한눈에 */
+  let best = null;
+  for (const o of asArray(json.ocpyRelList)) {
+    const w = num(o.acpmGrteeAmt);
+    if (w > 0 && (!best || w > best.won)) {
+      best = { won: w, kind: text(o.ocpyRelCdNm), name: text(o.acpmPrptOcpyIrpsFlnm) };
+    }
   }
-
-  out.appraisalOrg = text(
-    deepFind(json, /(evlInstNm|aplsInstNm|appraisalOrg|evlAgncyNm|evlOrgNm|evlCmpnNm)/i)
-  );
-
-  const occupant = deepCollect(json, /(occpy|posnSe|posnNm|jeomYu|occpn|ocup)/i, []);
-  if (occupant.length) out.occupation = occupant.slice(0, 4).join(" · ");
-
-  const allocation = deepCollect(json, /(dstrtDemn|demnDstrt|baebun|dtbtRqr|dstrtRqr|demnRqr)/i, []);
-  if (allocation.length) out.allocation = allocation.slice(0, 4).join(" · ");
-
-  const memo = deepCollect(json, /(spclRmk|rmkCont|noteCont|etcCont|spclNote)/i, []);
-  if (memo.length) out.note = memo.slice(0, 3);
+  for (const l of asArray(json.leasInfList)) {
+    const w = num(l.bidGrteeAmt);
+    if (w > 0 && (!best || w > best.won)) {
+      best = { won: w, kind: text(l.irstDivNm), name: text(l.cltrInprNm) };
+    }
+  }
+  out.occupantDeposit = best
+    ? { won: best.won, text: formatWon(wonToManwon(best.won)), who: [best.kind, best.name].filter(Boolean).join(" ") }
+    : null;
 
   return out;
 }
@@ -542,21 +629,23 @@ export async function gongmaeReport(input = {}) {
 
   const name = text(src.onbidCltrNm) || text(src.cltrNm);
   const lotRegion = regionOf(src);
-  const road = [text(src.rdnmSdNm), text(src.rdnmSggNm), text(src.rdnm), text(src.rdnmBldNo)]
+  const road = text(src.cltrRadr) || [text(src.rdnmSdNm), text(src.rdnmSggNm), text(src.rdnm), text(src.rdnmBldNo)]
     .filter(Boolean)
     .join(" ");
   const appraisalWon = num(src.apslEvlAmt);
   const minWon = num(src.lowstBidPrcIndctCont);
   const begin = onbidDateTime(src.cltrBidBgngDt);
   const end = onbidDateTime(src.cltrBidEndDt);
-  const rate = rateOf(appraisalWon, minWon);
+  const rate = detail.rateText || rateOf(appraisalWon, minWon);
   const failed = num(src.usbdNft);
   const status = [text(src.pbctStatNm), failed > 0 ? `유찰 ${failed}회` : ""].filter(Boolean).join(" · ");
   const propType = text(src.prptDivNm);
   const delivery = text(src.evcRsbyTrgtCont);
 
   const building = buildingOf(src);
-  const lot = [lotRegion, name && !name.startsWith(lotRegion) ? name : ""].filter(Boolean).join(" ");
+  /* 상세는 zadrNm(지번주소 전체)·cltrRadr(도로명주소 전체)를 바로 준다 */
+  const lot = text(src.zadrNm) ||
+    [lotRegion, name && !name.startsWith(lotRegion) ? name : ""].filter(Boolean).join(" ");
   const address = lot || name || lotRegion;
 
   const areaSqm =
@@ -615,19 +704,25 @@ export async function gongmaeReport(input = {}) {
       base: [propType, text(src.cltrUsgMclsCtgrNm), text(src.cltrUsgSclsCtgrNm)]
         .filter(Boolean)
         .join(" · "),
-      baseNote: "공매는 등기부보다 온비드 공매재산명세서(권리관계·점유관계)가 기준입니다",
-      deposit: detail.bidDeposit || "",
-      depositNote: detail.bidDeposit
-        ? "공매보증금(입찰보증금) — 입찰할 때 내는 돈이고 임차인 보증금이 아닙니다"
-        : "공매보증금은 온비드 물건 상세의 입찰 안내에서 확인하세요",
+      baseNote: detail.occupation.length || detail.registryRows.length
+        ? "점유관계·등기 주요정보는 온비드 상세(공매재산명세서·등기사항증명서 주요정보) 기준입니다"
+        : "공매는 등기부보다 온비드 공매재산명세서(권리관계·점유관계)가 기준입니다",
+      deposit: detail.occupantDeposit ? detail.occupantDeposit.text : "",
+      depositNote: detail.occupantDeposit
+        ? `${detail.occupantDeposit.who || "점유자"} 보증금 — 대항력·인수 여부는 공매재산명세서와 등기부로 대조하세요`
+        : "점유자·임차인 보증금은 온비드 상세의 점유관계를 확인하세요",
       assume: delivery ? `인도·인수 책임 ${delivery}` : "",
-      assumeNote: detail.occupation
-        ? `점유관계 ${detail.occupation}`
-        : "점유관계·인수되는 권리는 공매재산명세서 기준으로 확인하세요"
+      assumeNote: detail.occupation.length
+        ? `점유 ${detail.occupation.slice(0, 3).join(" / ")}`
+        : "점유관계·인수되는 권리는 공매재산명세서 기준으로 확인하세요",
+      bidDeposit: detail.bidDeposit ? `${detail.bidDeposit}원` : "",
+      bidDepositNote: detail.bidDeposit
+        ? "공매보증금 — 입찰할 때 내는 돈이고 임차인 보증금이 아닙니다"
+        : "공매보증금은 온비드 입찰 안내에서 확인하세요"
     },
     appraisal: {
       value: appraisalWon ? formatWon(wonToManwon(appraisalWon)) : "",
-      minPrice: minWon ? formatWon(wonToManwon(minWon)) : "",
+      minPrice: minWon ? formatWon(wonToManwon(minWon)) : text(src.lowstBidPrcIndctCont),
       rate
     },
     trades: price.trades,
@@ -678,9 +773,14 @@ export async function gongmaeReport(input = {}) {
       thumbnail: text(src.thnlImgUrlAdr),
       corrected: text(src.crtnYn) === "Y",
       bidDeposit: detail.bidDeposit,
-      occupation: detail.occupation,
-      allocation: detail.allocation,
+      occupantDeposit: detail.occupantDeposit ? detail.occupantDeposit.text : "",
+      occupation: detail.occupation.join(" / "),
+      allocation: detail.allocation.join(" / "),
+      notes: detail.notes.slice(0, 6),
+      photos: detail.photos.slice(0, 6),
       appraisalOrg: detail.appraisalOrg,
+      appraiser: detail.appraiser,
+      firstAnnounce: detail.firstAnnounce,
       onbidUrl: detailUrlOf(src),
       updatedLabel: onbidDateTime(String(src.mdfcnDt || "").slice(0, 12)).label
     },
