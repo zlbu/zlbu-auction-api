@@ -581,7 +581,26 @@ async function fetchDetail(cltrMngNo, pbctCdtnNo) {
   );
 }
 
-/** 상세 응답이 목록과 다른 이름을 써도 되도록 1단계만 펼친다(중첩 배열은 건드리지 않음) */
+/* 공매조건번호 없이 조회하면 상세가 그 물건의 회차를 여러 건 돌려준다.
+   → 지정한 조건번호, 없으면 오늘 이후 가장 가까운 입찰 예정 회차를 고른다. */
+function pickCondition(items, wanted) {
+  const list = items.filter((it) => it && typeof it === "object");
+  if (!list.length) return null;
+  if (wanted) {
+    const exact = list.find((it) => text(it.pbctCdtnNo) === wanted);
+    if (exact) return exact;
+  }
+  const today = todaySeoul().replace(/-/g, "");
+  const withDate = list
+    .map((it) => ({ it, begin: String(it.cltrBidBgngDt || "").replace(/[^0-9]/g, "") }))
+    .filter((x) => x.begin.length >= 8 && !x.begin.startsWith("2999"));
+  const upcoming = withDate.filter((x) => x.begin.slice(0, 8) >= today).sort((a, b) => a.begin.localeCompare(b.begin));
+  if (upcoming.length) return upcoming[0].it;
+  if (withDate.length) return withDate.sort((a, b) => b.begin.localeCompare(a.begin))[0].it;
+  return list[0];
+}
+
+/** 상세 응답이 목록과 다른 이름을 써도 되도록 1단계만 편다(중첩 배열은 건드리지 않음) */
 function flatten(obj) {
   const out = {};
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
@@ -629,7 +648,21 @@ export async function gongmaeReport(input = {}) {
   const env = await fetchDetail(cltrMngNo, text(input.pbctCdtnNo));
   let detailJson = null;
   if (env.ok && env.items && env.items.length) {
-    detailJson = env.items.length === 1 ? env.items[0] : { items: env.items };
+    if (env.items.length === 1) {
+      detailJson = env.items[0];
+    } else {
+      /* 회차가 여러 건 — 지정한 조건번호나 가장 가까운 입찰 예정 회차 */
+      const picked = pickCondition(env.items, text(input.pbctCdtnNo));
+      detailJson = picked;
+      if (picked && !text(input.pbctCdtnNo)) {
+        const b = onbidDateTime(picked.cltrBidBgngDt);
+        warnings.push(
+          `이 물건은 회차(공매조건번호)가 ${env.items.length}개입니다 — 가장 가까운 입찰 예정 회차` +
+            `${num(picked.pbctNsq) ? `(${num(picked.pbctNsq)}회차` : "("}${b.label ? ` · 입찰 ${b.label}` : ""})로 분석했습니다. ` +
+            "다른 회차는 물건을 검색해 목록에서 골라 주세요."
+        );
+      }
+    }
   } else if (!env.ok) {
     if (env.code === "KEY_MISSING" || env.code === "KEY_NOT_REGISTERED" || env.code === "NETWORK") {
       return failure(env);
