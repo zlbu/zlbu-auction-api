@@ -33,15 +33,21 @@ export const ONBID_HOME = "https://www.onbid.co.kr/";
 const DETAIL_PAGE =
   "https://www.onbid.co.kr/op/cltrpbancinf/cltrdtl/CltrDtlController/mvmnCltrDtl.do";
 
-/* 오류 코드 → 화면이 그대로 보여 줄 안내 */
+/* 오류 코드 → 화면이 그대로 보여 줄 안내 (활용가이드 「응답 메시지 결과코드」) */
 const ERROR_TEXT = {
+  "01": { code: "APPLICATION_ERROR", message: "온비드 오픈API 쪽 처리 오류입니다. 잠시 뒤 다시 시도해 주세요." },
+  "02": { code: "DB_ERROR", message: "온비드 쪽 데이터 오류입니다. 잠시 뒤 다시 시도해 주세요." },
   "03": { code: "NO_DATA", message: "조건에 맞는 공매 물건이 없습니다." },
+  "04": { code: "HTTP_ERROR", message: "요청 방식·호출 주소가 올바르지 않습니다." },
+  "05": { code: "TIMEOUT", message: "온비드 응답이 지연되고 있습니다. 잠시 뒤 다시 시도해 주세요." },
   "10": { code: "BAD_PARAM", message: "검색 조건 값이 올바르지 않습니다." },
+  "11": { code: "BAD_PARAM", message: "필수 검색 조건이 빠졌습니다." },
   "12": {
     code: "SERVICE_NOT_FOUND",
     message: "온비드 오픈API 서비스를 찾지 못했습니다(서비스명·오퍼레이션 확인 필요)."
   },
-  "20": { code: "KEY_MISSING", message: "공공데이터포털 인증키가 없습니다." },
+  "20": { code: "ACCESS_DENIED", message: "이 서비스에 접근할 수 없습니다(활용신청·권한을 확인해 주세요)." },
+  "21": { code: "KEY_DISABLED", message: "인증키가 일시적으로 사용할 수 없는 상태입니다." },
   "22": {
     code: "QUOTA_EXCEEDED",
     message: "오늘 호출 한도(1,000회)를 넘었습니다. 내일 다시 시도해 주세요."
@@ -53,7 +59,11 @@ const ERROR_TEXT = {
     message:
       "이 인증키는 온비드 오픈API에 활용신청되어 있지 않습니다. 공공데이터포털에서 " +
       "「차세대 온비드 부동산 물건목록 조회서비스」와 「물건상세 조회서비스」를 활용신청하면 같은 키로 바로 됩니다."
-  }
+  },
+  "31": { code: "KEY_EXPIRED", message: "인증키 기한이 만료되었습니다." },
+  "32": { code: "IP_BLOCKED", message: "등록되지 않은 IP에서 호출했습니다." },
+  "33": { code: "UNSIGNED_CALL", message: "서명되지 않은 호출입니다." },
+  "99": { code: "UNKNOWN", message: "온비드 오픈API 알 수 없는 오류입니다." }
 };
 
 function serviceKey() {
