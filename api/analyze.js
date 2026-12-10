@@ -1,8 +1,14 @@
-/* 즐부 물건분석 API — GET /api/analyze?caseNo=2025타경6271&court=부산지법 동부지원 */
+/* 즐부 물건분석 API
+   GET|POST /api/analyze?caseNo=2025타경6271&court=부산지법 동부지원      → 법원 경매 물건분석
+   GET|POST /api/analyze?kind=gongmae&q=송파구 아파트                    → 온비드 공매 검색(목록)
+   GET|POST /api/analyze?kind=gongmae&no=2024-0100-008372                → 온비드 공매 물건분석
+   GET       /api/analyze?kind=gongmae&probe=1                           → 온비드 연동 점검(비밀값 없음)
+*/
 
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import { analyze } from "./_lib/analyze.js";
 import { normalizeCaseNo } from "./_lib/case.js";
+import { searchOnbid, gongmaeReport, onbidProbe, looksLikeCltrMngNo } from "./_lib/onbid.js";
 
 export default async function handler(req, res) {
   if (handlePreflight(req, res)) return;
@@ -15,6 +21,12 @@ export default async function handler(req, res) {
   if (req.method === "POST" && req.body) {
     const body = typeof req.body === "string" ? safeJson(req.body) : req.body;
     params = { ...params, ...(body || {}) };
+  }
+
+  /* ---------------- 온비드 공매 ---------------- */
+  const kind = String(params.kind || params.mode || "").trim().toLowerCase();
+  if (kind === "gongmae" || kind === "onbid" || params.onbid === "1") {
+    return handleGongmae(req, res, params);
   }
 
   const caseNoRaw = String(params.caseNo || params.case || "").trim();
@@ -54,6 +66,68 @@ export default async function handler(req, res) {
     const solid =
       result?.item && (result.item.trades?.length > 0 || result.item.nearby || result.meta?.courtError === null);
     return sendJson(req, res, 200, result, solid ? 60 * 60 * 6 : 60);
+  } catch (err) {
+    return sendJson(req, res, 500, {
+      ok: false,
+      code: "INTERNAL",
+      message: String(err && err.message ? err.message : err)
+    });
+  }
+}
+
+/* ---------------------------------------------------------------- 공매 */
+
+async function handleGongmae(req, res, params) {
+  const probe = params.probe === "1" || params.probe === "true";
+  if (probe) {
+    try {
+      const result = await onbidProbe();
+      return sendJson(req, res, 200, result, 0);
+    } catch (err) {
+      return sendJson(req, res, 500, {
+        ok: false,
+        code: "INTERNAL",
+        message: String(err && err.message ? err.message : err)
+      });
+    }
+  }
+
+  const no = String(params.no || params.cltrMngNo || params.cltrNo || "").trim();
+  const q = String(params.q || params.query || params.keyword || "").trim();
+  const debug = params.debug === "1" || params.debug === "true";
+  const skipNearby = params.nearby === "0" || params.nearby === "false";
+
+  try {
+    /* 물건관리번호(2024-0100-008372)이거나 no 가 있으면 바로 물건분석 */
+    if (no || looksLikeCltrMngNo(q)) {
+      const result = await gongmaeReport({
+        cltrMngNo: no || q,
+        pbctCdtnNo: String(params.pbctCdtnNo || params.cdtnNo || "").trim(),
+        area: params.area || params.size || "",
+        skipNearby,
+        debug,
+        hint: params.hint && typeof params.hint === "object" ? params.hint : undefined
+      });
+      if (!result.ok) {
+        /* 미등록 물건·키 문제는 화면이 안내를 그대로 보여 줄 수 있게 200 으로 돌려준다 */
+        return sendJson(req, res, 200, result, 0);
+      }
+      const solid = result.item && (result.item.trades?.length > 0 || result.item.nearby);
+      return sendJson(req, res, 200, result, solid ? 60 * 30 : 60);
+    }
+
+    const search = await searchOnbid({
+      q,
+      pageNo: params.pageNo || 1,
+      numOfRows: params.numOfRows || 20,
+      prptDivCd: params.prptDivCd,
+      pvctTrgtYn: params.pvctTrgtYn,
+      dspsMthodCd: params.dspsMthodCd,
+      sdm: params.sdm,
+      sggnm: params.sggnm,
+      emd: params.emd
+    });
+    return sendJson(req, res, search.ok ? 200 : 200, search, search.ok ? 60 * 10 : 0);
   } catch (err) {
     return sendJson(req, res, 500, {
       ok: false,

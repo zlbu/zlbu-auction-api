@@ -1,0 +1,685 @@
+/* 즐부 물건분석 API — 온비드(Onbid) 공매 물건 검색·상세
+   ------------------------------------------------------------------
+   공공데이터포털 · 한국자산관리공사 「차세대 온비드」
+     · 부동산 물건목록 : /B010003/OnbidRlstListSrvc2/getRlstCltrList2
+     · 부동산 물건상세 : /B010003/OnbidRlstDtlSrvc2/getRlstDtlInf2
+   검색은 목록 API(물건명·소재지·감정가·최저입찰가·입찰기간·처분방식·재산유형·
+   배분요구종기·인도인수책임·유찰횟수)로, 카드는 상세 API로 만든다.
+   값이 없으면 지어내지 않고 비워 두고 meta.warnings 에 이유를 남긴다.
+*/
+
+import { fetchText } from "./http.js";
+import { formatWon, formatArea, wonToManwon, todaySeoul } from "./format.js";
+import { priceContext } from "./pricing.js";
+
+const BASE = "https://apis.data.go.kr/B010003";
+const LIST_URL = `${BASE}/OnbidRlstListSrvc2/getRlstCltrList2`;
+const DETAIL_URL = `${BASE}/OnbidRlstDtlSrvc2/getRlstDtlInf2`;
+
+/* 재산유형 — 압류재산(0007)과 기타일반재산(0005)이 전체의 99%입니다. */
+export const PROPERTY_TYPES = [
+  { code: "0007", name: "압류재산" },
+  { code: "0005", name: "기타일반재산" },
+  { code: "0010", name: "국유재산" },
+  { code: "0002", name: "공유재산" },
+  { code: "0003", name: "금융기관담보재산" },
+  { code: "0008", name: "수탁재산" },
+  { code: "0006", name: "유입재산" },
+  { code: "0004", name: "불용품" }
+];
+const DEFAULT_PRPT = "0007,0005,0010,0002,0003,0008";
+
+export const ONBID_HOME = "https://www.onbid.co.kr/";
+const DETAIL_PAGE =
+  "https://www.onbid.co.kr/op/cltrpbancinf/cltrdtl/CltrDtlController/mvmnCltrDtl.do";
+
+/* 오류 코드 → 화면이 그대로 보여 줄 안내 */
+const ERROR_TEXT = {
+  "03": { code: "NO_DATA", message: "조건에 맞는 공매 물건이 없습니다." },
+  "10": { code: "BAD_PARAM", message: "검색 조건 값이 올바르지 않습니다." },
+  "12": {
+    code: "SERVICE_NOT_FOUND",
+    message: "온비드 오픈API 서비스를 찾지 못했습니다(서비스명·오퍼레이션 확인 필요)."
+  },
+  "20": { code: "KEY_MISSING", message: "공공데이터포털 인증키가 없습니다." },
+  "22": {
+    code: "QUOTA_EXCEEDED",
+    message: "오늘 호출 한도(1,000회)를 넘었습니다. 내일 다시 시도해 주세요."
+  },
+  "23": { code: "RATE_LIMITED", message: "짧은 시간에 호출이 몰렸습니다. 잠시 뒤 다시 시도해 주세요." },
+  "29": { code: "IP_BLOCKED", message: "차단된 IP에서 호출했습니다." },
+  "30": {
+    code: "KEY_NOT_REGISTERED",
+    message:
+      "이 인증키는 온비드 오픈API에 활용신청되어 있지 않습니다. 공공데이터포털에서 " +
+      "「차세대 온비드 부동산 물건목록 조회서비스」와 「물건상세 조회서비스」를 활용신청하면 같은 키로 바로 됩니다."
+  }
+};
+
+function serviceKey() {
+  const raw = process.env.ONBID_SERVICE_KEY || process.env.DATA_GO_KR_SERVICE_KEY || "";
+  if (!raw) return "";
+  /* Encoding 키가 들어와도 한 번 풀어서 다시 인코딩한다(이중 인코딩 방지) */
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function keyReady() {
+  return Boolean(serviceKey());
+}
+
+function buildUrl(base, params) {
+  const key = serviceKey();
+  if (!key) return "";
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== "")
+    .map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`)
+    .join("&");
+  /* 인증키는 라이브러리가 아니라 이 문자열에서 직접 인코딩한다(가이드 실측 사항) */
+  return `${base}?serviceKey=${encodeURIComponent(key)}&${qs}`;
+}
+
+/** 서비스 레벨(header/body)과 게이트웨이 레벨(OpenAPI_ServiceResponse) 봉투를 모두 읽는다. */
+function readEnvelope(json, status) {
+  if (json && json.OpenAPI_ServiceResponse) {
+    const head = json.OpenAPI_ServiceResponse.cmmMsgHeader || {};
+    return {
+      ok: false,
+      code: String(head.returnReasonCode || ""),
+      errMsg: head.errMsg || "",
+      message: head.returnAuthMsg || head.errMsg || "공공데이터포털이 요청을 거절했습니다.",
+      items: [],
+      total: 0
+    };
+  }
+  if (!json) {
+    return {
+      ok: false,
+      code: String(status || ""),
+      errMsg: "BAD_RESPONSE",
+      message: "공공데이터포털 응답을 해석하지 못했습니다.",
+      items: [],
+      total: 0
+    };
+  }
+  const header = json.header || {};
+  const body = json.body || {};
+  const code = header.resultCode == null ? "" : String(header.resultCode);
+  let items = body.items;
+  if (items && typeof items === "object" && !Array.isArray(items)) items = items.item;
+  if (!Array.isArray(items)) items = items ? [items] : [];
+  const clean = items.filter((it) => it && typeof it === "object");
+  if (code && code !== "00") {
+    return {
+      ok: false,
+      code,
+      errMsg: header.resultMsg || "",
+      message: header.resultMsg || "",
+      items: clean,
+      total: 0
+    };
+  }
+  return {
+    ok: true,
+    code: "00",
+    errMsg: header.resultMsg || "",
+    message: "",
+    items: clean,
+    total: Number(body.totalCount || clean.length)
+  };
+}
+
+function failure(envelope) {
+  const mapped = ERROR_TEXT[envelope.code];
+  return {
+    ok: false,
+    code: mapped ? mapped.code : `ONBID_${envelope.code || "ERROR"}`,
+    message: mapped
+      ? mapped.message
+      : envelope.message || envelope.errMsg || "온비드 조회에 실패했습니다.",
+    gateway: envelope.code
+  };
+}
+
+async function callOnbid(url) {
+  if (!url) return { ok: false, code: "KEY_MISSING", message: "공공데이터포털 인증키가 서버에 없습니다." };
+  let res;
+  try {
+    res = await fetchText(url, { headers: { Accept: "application/json" } }, 15000);
+  } catch (err) {
+    return { ok: false, code: "NETWORK", message: String((err && err.message) || err) };
+  }
+  let json = null;
+  try {
+    json = JSON.parse(res.text);
+  } catch {
+    return { ok: false, code: "BAD_RESPONSE", message: "공공데이터포털 응답을 해석하지 못했습니다." };
+  }
+  return readEnvelope(json, res.status);
+}
+
+/* ---------------------------------------------------------------- 값 다듬기 */
+
+function num(v) {
+  const n = Number(String(v == null ? "" : v).replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function text(v) {
+  const s = String(v == null ? "" : v).trim();
+  return s === "-" ? "" : s;
+}
+
+/** 202611021400 → { iso, time, label:"2026.11.02 14:00", tbd } */
+function onbidDateTime(v) {
+  const s = String(v == null ? "" : v).replace(/[^0-9]/g, "");
+  if (s.length < 8 || s.startsWith("2999")) return { iso: "", time: "", label: "", tbd: true };
+  const iso = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  const time = s.length >= 12 ? `${s.slice(8, 10)}:${s.slice(10, 12)}` : "";
+  return { iso, time, label: `${iso.replace(/-/g, ".")}${time ? " " + time : ""}`, tbd: false };
+}
+
+/** 2026/08/18 · 20260818 → 2026.08.18 */
+function onbidDate(v) {
+  const s = String(v == null ? "" : v).replace(/[^0-9]/g, "");
+  if (s.length !== 8) return "";
+  return `${s.slice(0, 4)}.${s.slice(4, 6)}.${s.slice(6, 8)}`;
+}
+
+function rateOf(appraisalWon, minWon) {
+  if (!appraisalWon || !minWon) return "";
+  return `${Math.round((minWon / appraisalWon) * 100)}%`;
+}
+
+export function looksLikeCltrMngNo(q) {
+  return /^\d{4}-\d{3,5}-\d{3,8}$/.test(String(q || "").trim());
+}
+
+function regionOf(item) {
+  return [text(item.lctnSdnm), text(item.lctnSggnm), text(item.lctnEmdNm)].filter(Boolean).join(" ");
+}
+
+/* 물건명에서 소재지 앞부분을 떼고 건물·호수만 남긴다. 실패하면 용도명을 쓴다. */
+function buildingOf(item) {
+  const name = text(item.onbidCltrNm) || text(item.cltrNm) || text(item.cltrAdr);
+  const region = regionOf(item);
+  let rest = name;
+  if (region && name.startsWith(region)) rest = name.slice(region.length).trim();
+  if (rest) {
+    const tail = rest.replace(/^[\d-]+\s*/, "").trim();
+    if (tail && tail.length <= 40) return tail;
+    return rest.slice(0, 40);
+  }
+  return [text(item.cltrUsgMclsCtgrNm), text(item.cltrUsgSclsCtgrNm)].filter(Boolean).join(" ");
+}
+
+function detailUrlOf(item) {
+  const a = text(item.onbidCltrno);
+  const b = text(item.onbidPbancNo);
+  const c = text(item.pbctNo);
+  const d = text(item.pbctCdtnNo);
+  if (!a || !b || !c || !d) return "";
+  return `${DETAIL_PAGE}?onbidCltrno=${encodeURIComponent(a)}&onbidPbancNo=${encodeURIComponent(
+    b
+  )}&pbctNo=${encodeURIComponent(c)}&pbctCdtnNo=${encodeURIComponent(d)}`;
+}
+
+/** 목록 응답 한 건 → 화면 목록용 요약 */
+export function summarize(item) {
+  const appraisalWon = num(item.apslEvlAmt);
+  const minWon = num(item.lowstBidPrcIndctCont);
+  const begin = onbidDateTime(item.cltrBidBgngDt);
+  const end = onbidDateTime(item.cltrBidEndDt);
+  return {
+    cltrMngNo: text(item.cltrMngNo),
+    pbctCdtnNo: text(item.pbctCdtnNo),
+    name: buildingOf(item),
+    fullName: text(item.onbidCltrNm),
+    lot: regionOf(item),
+    region: regionOf(item),
+    propertyType: text(item.prptDivNm),
+    usage: [text(item.cltrUsgMclsCtgrNm), text(item.cltrUsgSclsCtgrNm)].filter(Boolean).join(" "),
+    disposal: text(item.dspsMthodNm),
+    status: text(item.pbctStatNm),
+    round: num(item.pbctNsq),
+    failedCount: num(item.usbdNft),
+    appraisal: appraisalWon ? formatWon(wonToManwon(appraisalWon)) : "",
+    minPrice: minWon ? formatWon(wonToManwon(minWon)) : text(item.lowstBidPrcIndctCont),
+    rate: rateOf(appraisalWon, minWon),
+    bidStart: begin.label,
+    bidEnd: end.label,
+    bidTbd: begin.tbd && end.tbd,
+    area:
+      num(item.bldSqms) > 0
+        ? formatArea(num(item.bldSqms))
+        : num(item.landSqms) > 0
+        ? formatArea(num(item.landSqms))
+        : "",
+    thumbnail: text(item.thnlImgUrlAdr),
+    onbidUrl: detailUrlOf(item)
+  };
+}
+
+/* ---------------------------------------------------------------- 검색 */
+
+/**
+ * 키워드(물건명·주소)로 공매 물건 목록을 찾는다.
+ * @param {{q?:string, pageNo?:number, numOfRows?:number, prptDivCd?:string,
+ *          pvctTrgtYn?:string, dspsMthodCd?:string, sdm?:string, sggnm?:string, emd?:string}} input
+ */
+export async function searchOnbid(input = {}) {
+  if (!keyReady()) {
+    return { ok: false, code: "KEY_MISSING", message: "공공데이터포털 인증키가 서버에 없습니다." };
+  }
+  const q = text(input.q);
+  const prpt = text(input.prptDivCd) || DEFAULT_PRPT;
+  const base = {
+    pageNo: input.pageNo || 1,
+    numOfRows: Math.min(Math.max(Number(input.numOfRows) || 20, 1), 50),
+    resultType: "json",
+    prptDivCd: prpt,
+    dspsMthodCd: text(input.dspsMthodCd) || "0001",
+    onbidCltrNm: q,
+    lctnSdnm: text(input.sdm),
+    lctnSggnm: text(input.sggnm),
+    lctnEmdNm: text(input.emd)
+  };
+
+  const pvcts = input.pvctTrgtYn ? [text(input.pvctTrgtYn)] : ["N", "Y"];
+  const attempts = [];
+  for (const pvct of pvcts) {
+    const env = await callOnbid(buildUrl(LIST_URL, { ...base, pvctTrgtYn: pvct }));
+    if (!env.ok) {
+      if (String(env.code) === "03") {
+        attempts.push({ pvctTrgtYn: pvct, total: 0 });
+        continue;
+      }
+      return failure(env);
+    }
+    attempts.push({ pvctTrgtYn: pvct, total: env.total, got: env.items.length });
+    if (env.items.length) {
+      return {
+        ok: true,
+        mode: "search",
+        query: q,
+        total: env.total,
+        pvctTrgtYn: pvct,
+        prptDivCd: prpt,
+        items: env.items.map(summarize),
+        attempts
+      };
+    }
+  }
+  return {
+    ok: true,
+    mode: "search",
+    query: q,
+    total: 0,
+    prptDivCd: prpt,
+    items: [],
+    attempts,
+    message: q
+      ? `‘${q}’로 지금 입찰 중이거나 입찰 예정인 부동산 공매 물건을 찾지 못했습니다.`
+      : "조건에 맞는 공매 물건이 없습니다."
+  };
+}
+
+/* ---------------------------------------------------------------- 상세 */
+
+/** 상세 응답에서 이름이 확실하지 않은 값을 찾아낸다(스키마가 문서와 달라도 버티게). */
+function deepFind(root, keyPattern, depth = 0) {
+  if (!root || typeof root !== "object" || depth > 6) return undefined;
+  if (Array.isArray(root)) {
+    for (const item of root) {
+      const hit = deepFind(item, keyPattern, depth + 1);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  for (const [k, v] of Object.entries(root)) {
+    if (keyPattern.test(k) && v !== null && v !== "" && typeof v !== "object") return v;
+  }
+  for (const v of Object.values(root)) {
+    if (v && typeof v === "object") {
+      const hit = deepFind(v, keyPattern, depth + 1);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+}
+
+function deepCollect(root, keyPattern, out = [], depth = 0) {
+  if (!root || typeof root !== "object" || depth > 6 || out.length >= 12) return out;
+  if (Array.isArray(root)) {
+    for (const item of root) deepCollect(item, keyPattern, out, depth + 1);
+    return out;
+  }
+  for (const [k, v] of Object.entries(root)) {
+    if (v && typeof v === "object") {
+      deepCollect(v, keyPattern, out, depth + 1);
+    } else if (keyPattern.test(k) && v !== null && v !== "" && v !== "-") {
+      out.push(String(v));
+    }
+  }
+  return out;
+}
+
+/** 상세 응답 → 리포트에 덧붙일 값(없으면 빈 문자열) */
+function readDetail(json) {
+  const out = {
+    bidDeposit: "",
+    bidDepositWon: 0,
+    appraisalOrg: "",
+    occupation: "",
+    allocation: "",
+    note: []
+  };
+  if (!json) return out;
+
+  const depositWon = num(deepFind(json, /(bidDpos|dposAmt|dpstAmt|grntAmt|gwarnt|bidGrt|bndDpos)/i));
+  if (depositWon > 0) {
+    out.bidDepositWon = depositWon;
+    out.bidDeposit = formatWon(wonToManwon(depositWon));
+  }
+
+  out.appraisalOrg = text(
+    deepFind(json, /(evlInstNm|aplsInstNm|appraisalOrg|evlAgncyNm|evlOrgNm|evlCmpnNm)/i)
+  );
+
+  const occupant = deepCollect(json, /(occpy|posnSe|posnNm|jeomYu|occpn|ocup)/i, []);
+  if (occupant.length) out.occupation = occupant.slice(0, 4).join(" · ");
+
+  const allocation = deepCollect(json, /(dstrtDemn|demnDstrt|baebun|dtbtRqr|dstrtRqr|demnRqr)/i, []);
+  if (allocation.length) out.allocation = allocation.slice(0, 4).join(" · ");
+
+  const memo = deepCollect(json, /(spclRmk|rmkCont|noteCont|etcCont|spclNote)/i, []);
+  if (memo.length) out.note = memo.slice(0, 3);
+
+  return out;
+}
+
+async function fetchDetail(cltrMngNo, pbctCdtnNo) {
+  return callOnbid(
+    buildUrl(DETAIL_URL, {
+      pageNo: 1,
+      numOfRows: 10,
+      resultType: "json",
+      cltrMngNo,
+      pbctCdtnNo
+    })
+  );
+}
+
+/** 상세 응답이 목록과 다른 이름을 써도 되도록 1단계만 펼친다(중첩 배열은 건드리지 않음) */
+function flatten(obj) {
+  const out = {};
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === null || v === undefined) continue;
+    if (typeof v !== "object") out[k] = v;
+    else if (Array.isArray(v) && v.length === 1 && v[0] && typeof v[0] === "object") {
+      for (const [k2, v2] of Object.entries(v[0])) {
+        if (v2 !== null && v2 !== undefined && typeof v2 !== "object") out[k2] = v2;
+      }
+    }
+  }
+  return out;
+}
+
+/* 물건명에서 단지명을 대충 집는다 — 실거래·KB시세 매칭용(없으면 빈 값) */
+function complexNameOf(name, region) {
+  let s = String(name || "");
+  if (region && s.startsWith(region)) s = s.slice(region.length).trim();
+  s = s.replace(/^[\d-]+\s*/, "").replace(/^\d+동.*$/, "").trim();
+  const m = s.match(
+    /^([가-힣A-Za-z0-9]{2,20}?(?:아파트|파크|타워|빌|맨션|캐슬|자이|힐스|더샵|래미안|푸르지오|e편한세상))/
+  );
+  return m ? m[1] : "";
+}
+
+/**
+ * 공매 물건 1건 → 물건분석 카드(경매 리포트와 같은 모양 + gongmae 블록).
+ * @param {{cltrMngNo:string, pbctCdtnNo?:string, area?:string|number,
+ *          skipNearby?:boolean, debug?:boolean, hint?:object}} input
+ */
+export async function gongmaeReport(input = {}) {
+  const cltrMngNo = text(input.cltrMngNo);
+  if (!cltrMngNo) {
+    return {
+      ok: false,
+      code: "CLTR_NO_REQUIRED",
+      message: "물건관리번호가 필요합니다. 예: 2024-0100-008372"
+    };
+  }
+
+  const warnings = [];
+
+  /* 1) 상세 — 점유관계·배분요구·공매보증금·감정평가기관 + 목록과 같은 필드도 함께 온다 */
+  const env = await fetchDetail(cltrMngNo, text(input.pbctCdtnNo));
+  let detailJson = null;
+  if (env.ok && env.items && env.items.length) {
+    detailJson = env.items.length === 1 ? env.items[0] : { items: env.items };
+  } else if (!env.ok) {
+    if (env.code === "KEY_MISSING" || env.code === "KEY_NOT_REGISTERED" || env.code === "NETWORK") {
+      return failure(env);
+    }
+    warnings.push(
+      "이 물건의 온비드 상세를 조회하지 못했습니다(입찰 마감·취소된 물건일 수 있습니다). 아래 값은 목록 정보 기준입니다."
+    );
+  }
+
+  const detail = readDetail(detailJson);
+  /* 화면이 함께 보낸 목록 항목(hint)은 상세에 없는 값만 메운다 — 상세가 우선 */
+  const src = { ...(input.hint || {}), ...(detailJson ? flatten(detailJson) : {}) };
+
+  const name = text(src.onbidCltrNm) || text(src.cltrNm);
+  const lotRegion = regionOf(src);
+  const road = [text(src.rdnmSdNm), text(src.rdnmSggNm), text(src.rdnm), text(src.rdnmBldNo)]
+    .filter(Boolean)
+    .join(" ");
+  const appraisalWon = num(src.apslEvlAmt);
+  const minWon = num(src.lowstBidPrcIndctCont);
+  const begin = onbidDateTime(src.cltrBidBgngDt);
+  const end = onbidDateTime(src.cltrBidEndDt);
+  const rate = rateOf(appraisalWon, minWon);
+  const failed = num(src.usbdNft);
+  const status = [text(src.pbctStatNm), failed > 0 ? `유찰 ${failed}회` : ""].filter(Boolean).join(" · ");
+  const propType = text(src.prptDivNm);
+  const delivery = text(src.evcRsbyTrgtCont);
+
+  const building = buildingOf(src);
+  const lot = [lotRegion, name && !name.startsWith(lotRegion) ? name : ""].filter(Boolean).join(" ");
+  const address = lot || name || lotRegion;
+
+  const areaSqm =
+    Number(String(input.area || "").replace(/[^0-9.]/g, "")) || num(src.bldSqms) || num(src.landSqms) || 0;
+
+  /* 2) 실거래·거래량·주변 시세 (경매 카드와 같은 4~7번) */
+  const price = await priceContext({
+    address,
+    aptName: complexNameOf(name, lotRegion),
+    area: areaSqm || "",
+    skipNearby: !!input.skipNearby
+  });
+  warnings.push(...(price.warnings || []));
+
+  const registry = [];
+  registry.push(
+    `온비드 물건관리번호 ${text(src.cltrMngNo) || cltrMngNo}` +
+      (text(src.pbctCdtnNo) ? ` · 공매조건번호 ${text(src.pbctCdtnNo)}` : "") +
+      (num(src.pbctNsq) ? ` · ${num(src.pbctNsq)}회차` : "")
+  );
+  if (propType) {
+    registry.push(
+      `${propType}${text(src.dspsMthodNm) ? ` · ${text(src.dspsMthodNm)}` : ""}` +
+        (text(src.cptnMthodNm) ? ` · ${text(src.cptnMthodNm)}` : "")
+    );
+  }
+  const allocDate = onbidDate(src.dtbtRqrEdtmCont);
+  if (allocDate) registry.push(`배분요구종기 ${allocDate} — 이 날짜까지 배분요구해야 배당 대상에 들어갑니다`);
+  if (delivery) registry.push(`낙찰 후 인도·인수 책임: ${delivery}`);
+  if (text(src.alcYn) === "Y") registry.push("지분 물건 — 다른 지분권자와 공유라 단독 처분이 어렵습니다");
+  if (text(src.batcBidYn) === "Y") registry.push("일괄입찰 물건 — 여러 물건을 함께 입찰합니다");
+  if (text(src.crtnYn) === "Y") registry.push("정정 내역이 있는 물건 — 공고 원문을 다시 확인하세요");
+  if (text(src.rqstOrgNm)) registry.push(`의뢰기관 ${text(src.rqstOrgNm)}`);
+  if (text(src.orgNm)) registry.push(`공고기관 ${text(src.orgNm)}`);
+  if (detail.appraisalOrg) registry.push(`감정평가기관 ${detail.appraisalOrg}`);
+  if (detail.allocation) registry.push(`배분요구 ${detail.allocation}`);
+
+  const item = {
+    kind: "gongmae",
+    caseNo: cltrMngNo,
+    objNo: 0,
+    itemCount: 0,
+    court: `온비드 공매${propType ? ` · ${propType}` : ""}`,
+    name: building || name || "공매 물건",
+    status,
+    address: {
+      road,
+      lot: lot || address,
+      building,
+      area: areaSqm
+        ? `${formatArea(areaSqm)}${price.areaSource === "실거래 기준" ? " (실거래 기준)" : ""}`
+        : ""
+    },
+    rights: {
+      base: [propType, text(src.cltrUsgMclsCtgrNm), text(src.cltrUsgSclsCtgrNm)]
+        .filter(Boolean)
+        .join(" · "),
+      baseNote: "공매는 등기부보다 온비드 공매재산명세서(권리관계·점유관계)가 기준입니다",
+      deposit: detail.bidDeposit || "",
+      depositNote: detail.bidDeposit
+        ? "공매보증금(입찰보증금) — 입찰할 때 내는 돈이고 임차인 보증금이 아닙니다"
+        : "공매보증금은 온비드 물건 상세의 입찰 안내에서 확인하세요",
+      assume: delivery ? `인도·인수 책임 ${delivery}` : "",
+      assumeNote: detail.occupation
+        ? `점유관계 ${detail.occupation}`
+        : "점유관계·인수되는 권리는 공매재산명세서 기준으로 확인하세요"
+    },
+    appraisal: {
+      value: appraisalWon ? formatWon(wonToManwon(appraisalWon)) : "",
+      minPrice: minWon ? formatWon(wonToManwon(minWon)) : "",
+      rate
+    },
+    trades: price.trades,
+    trades3m: price.trades3m,
+    kbPrice: price.kbPrice,
+    kbNote: price.kbNote,
+    volume12m: price.volume12m,
+    nearby: price.nearby,
+    nearbyVolume: price.nearbyVolume,
+    registry,
+    gongmae: {
+      cltrMngNo,
+      pbctCdtnNo: text(src.pbctCdtnNo),
+      onbidCltrno: text(src.onbidCltrno),
+      pbctNo: text(src.pbctNo),
+      onbidPbancNo: text(src.onbidPbancNo),
+      round: num(src.pbctNsq),
+      propertyType: propType,
+      disposal: text(src.dspsMthodNm),
+      bidType: text(src.bidDivNm),
+      bidMethod: text(src.bidMethodNm),
+      competition: text(src.cptnMthodNm),
+      usage: [text(src.cltrUsgMclsCtgrNm), text(src.cltrUsgSclsCtgrNm)].filter(Boolean).join(" "),
+      status: text(src.pbctStatNm),
+      failedCount: failed,
+      bidStart: begin.label,
+      bidEnd: end.label,
+      bidTbd: begin.tbd && end.tbd,
+      appraisalWon,
+      minBidWon: minWon,
+      landSqms: num(src.landSqms) || null,
+      bldSqms: num(src.bldSqms) || null,
+      share: text(src.alcYn),
+      allocationDeadline: allocDate,
+      delivery,
+      requestOrg: text(src.rqstOrgNm),
+      announceOrg: text(src.orgNm),
+      thumbnail: text(src.thnlImgUrlAdr),
+      corrected: text(src.crtnYn) === "Y",
+      bidDeposit: detail.bidDeposit,
+      occupation: detail.occupation,
+      allocation: detail.allocation,
+      appraisalOrg: detail.appraisalOrg,
+      onbidUrl: detailUrlOf(src),
+      updatedLabel: onbidDateTime(String(src.mdfcnDt || "").slice(0, 12)).label
+    },
+    updatedAt: todaySeoul()
+  };
+
+  return {
+    ok: true,
+    mode: "detail",
+    item,
+    meta: {
+      source: "한국자산관리공사 온비드 공매정보(공공데이터포털) + 국토교통부 아파트 매매 실거래가",
+      kind: "gongmae",
+      regionName: price.region ? `${price.region.sido} ${price.region.name}` : null,
+      tradeScope: price.tradeScope,
+      tradeErrors: price.errors,
+      tradeRequested: price.requested,
+      warnings,
+      detailError: env.ok ? null : env.code,
+      debug: input.debug ? { detail: detailJson, note: detail.note } : undefined
+    }
+  };
+}
+
+/* ---------------------------------------------------------------- 진단 */
+
+/** 배포 후 키·서비스 상태를 확인하는 점검용(비밀값은 내보내지 않는다) */
+export async function onbidProbe() {
+  const key = serviceKey();
+  const probe = {
+    ok: true,
+    key: key ? `set(${key.length} chars)` : "missing",
+    keyEnv: process.env.ONBID_SERVICE_KEY
+      ? "ONBID_SERVICE_KEY"
+      : process.env.DATA_GO_KR_SERVICE_KEY
+      ? "DATA_GO_KR_SERVICE_KEY"
+      : "",
+    list: null,
+    detail: null,
+    at: new Date().toISOString()
+  };
+  if (!key) {
+    probe.ok = false;
+    probe.list = { ok: false, code: "KEY_MISSING" };
+    return probe;
+  }
+  const listEnv = await callOnbid(
+    buildUrl(LIST_URL, {
+      pageNo: 1,
+      numOfRows: 1,
+      resultType: "json",
+      prptDivCd: "0007",
+      pvctTrgtYn: "N",
+      dspsMthodCd: "0001"
+    })
+  );
+  probe.list = listEnv.ok
+    ? {
+        ok: true,
+        total: listEnv.total,
+        sample: listEnv.items[0] ? summarize(listEnv.items[0]) : null,
+        rawKeys: listEnv.items[0] ? Object.keys(listEnv.items[0]).slice(0, 70) : []
+      }
+    : failure(listEnv);
+  if (listEnv.ok && listEnv.items[0]) {
+    const no = text(listEnv.items[0].cltrMngNo);
+    const d = await fetchDetail(no, text(listEnv.items[0].pbctCdtnNo));
+    probe.detail = d.ok
+      ? {
+          ok: true,
+          count: d.items.length,
+          keys: d.items[0] ? Object.keys(d.items[0]).slice(0, 70) : [],
+          sample: d.items[0] || null
+        }
+      : failure(d);
+  }
+  return probe;
+}
