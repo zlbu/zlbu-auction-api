@@ -116,6 +116,15 @@ async function handleGongmae(req, res, params) {
       return sendJson(req, res, 200, result, solid ? 60 * 30 : 60);
     }
 
+    /* 검색어 없는 호출은 전국 목록을 긁어 오는 셈이라 호출 한도만 축낸다 — 막는다 */
+    if (!q && !params.sdm && !params.sggnm && !params.emd) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "QUERY_REQUIRED",
+        message: "공매 물건관리번호나 주소·물건명을 넣어 주세요. 예: 송파구 · 2024-0100-008372"
+      });
+    }
+
     const search = await searchOnbid({
       q,
       pageNo: params.pageNo || 1,
