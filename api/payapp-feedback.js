@@ -103,7 +103,7 @@ export default async function handler(req, res) {
       ? var2.slice(6).split(",").map((s) => s.trim()).filter(Boolean)
       : [];
     try {
-      await saveOrder({
+      const rec = {
         kind: var2.startsWith("books:") ? "books" : "support",
         source: "payapp-webhook",
         orderId: String(body.var1),
@@ -114,7 +114,14 @@ export default async function handler(req, res) {
         payType: String(body.pay_type || ""),
         payDate: String(body.pay_date || ""),
         goodname: String(body.goodname || "")
-      });
+      };
+      /* 페이앱이 되돌려 주는 구매자 값이 있으면 함께 남는다. 없으면 주문 생성 때 적어 둔
+         이름·이메일이 그대로 남는다(saveOrder 가 기존 기록 위에 합쳐 쓴다). */
+      const recvName = String(body.recvname || body.buyername || "").trim().slice(0, 30);
+      const recvEmail = String(body.recvemail || "").trim().slice(0, 80);
+      if (recvName) rec.name = recvName;
+      if (recvEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recvEmail)) rec.email = recvEmail;
+      await saveOrder(rec);
     } catch (e) {
       console.error("[payapp-feedback] 주문 기록 실패", String(e && e.message));
     }

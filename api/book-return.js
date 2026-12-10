@@ -157,7 +157,10 @@ export default async function handler(req, res) {
     t: String(body.pay_type || "")
   });
 
-  /* 같은 주문을 웹훅에서도 남긴다 — 다운로드 토큰을 다시 만들 수 있고 판매 기록이 된다. */
+  /* 같은 주문을 웹훅에서도 남긴다 — 다운로드 토큰을 다시 만들 수 있고 판매 기록이 된다.
+     이름·이메일은 결제요청 때 적어 둔 값이 남는다(saveOrder 가 합쳐 쓴다). 페이앱이
+     recvemail 을 되돌려 주면 그것도 반영한다. */
+  const buyerEmail = String(body.recvemail || "").trim().slice(0, 80);
   await saveOrder({
     source: "book-return",
     orderId,
@@ -167,7 +170,8 @@ export default async function handler(req, res) {
     state,
     payType: String(body.pay_type || ""),
     payDate: String(body.pay_date || ""),
-    goodname: String(body.goodname || "")
+    goodname: String(body.goodname || ""),
+    ...(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(buyerEmail) ? { email: buyerEmail } : {})
   });
 
   console.log(

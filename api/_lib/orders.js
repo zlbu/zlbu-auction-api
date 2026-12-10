@@ -37,13 +37,23 @@ function validId(orderId) {
   return /^[a-zA-Z0-9_-]{6,64}$/.test(String(orderId || "").trim());
 }
 
+/* 주문 하나를 남긴다. 같은 주문번호의 기록이 이미 있으면 그 위에 덮어쓴다 —
+ * 결제요청 때 적어 둔 구매자 이름·이메일을 웹훅·복귀 처리(결제완료)가 지우지 않도록
+ * 먼저 읽어 합친 뒤 쓴다. (파일 하나 = 주문 하나라 읽고-고쳐-쓰기 경합이 없다) */
 export async function saveOrder(rec) {
   const orderId = String((rec && rec.orderId) || "").trim();
   if (!ordersReady() || !validId(orderId)) return false;
   const m = await blob();
   if (!m) return false;
+  let prev = null;
   try {
-    await m.put(prefixFor(rec && rec.kind) + orderId + ".json", JSON.stringify({ ...rec, savedAt: new Date().toISOString() }), {
+    prev = await loadOrder(orderId, rec && rec.kind);
+  } catch (e) {
+    prev = null;
+  }
+  try {
+    const body = { ...(prev || {}), ...rec, savedAt: new Date().toISOString() };
+    await m.put(prefixFor(rec && rec.kind) + orderId + ".json", JSON.stringify(body), {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,

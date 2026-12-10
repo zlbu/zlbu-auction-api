@@ -7,7 +7,13 @@
  *
  *   전자책(items)은 금액을 서버가 계산하고, 결제 뒤 바로 PDF 를 받을 수 있도록
  *   서명된 returnurl(/api/book-return)을 붙여 결제창을 만든다.
- *   { items: ["gyeongmae", "imdae"] }  또는  { items: "gyeongmae,imdae" }
+ *   { items: ["gyeongmae", "imdae"], name: "홍길동", email: "reader@example.com" }
+ *   또는  { items: "gyeongmae,imdae" }
+ *
+ *   전자책·도구 주문은 구매자 이름(name)과 이메일(email)을 함께 받는다(전화번호는 받지 않는다).
+ *   두 값은 결제창을 열기 전에 주문 기록(books/orders/<주문번호>.json)에 먼저 남기고,
+ *   웹훅·복귀 처리가 결제완료로 덮어쓸 때도 지워지지 않는다. 없거나 형식이 틀리면 400.
+ *   응원 결제(금액 직접 지정)는 이름 없이도 그대로 열린다.
  *
  *   응답: { ok:true, payurl, qrurl, mul_no, orderId }
  *         { ok:false, code, message }  (페이앱이 거절한 사유를 그대로 message 에 담는다)
@@ -26,7 +32,7 @@
 import { handlePreflight, sendJson, fetchText } from "./_lib/http.js";
 import { API_BASE, normalizeItems, priceFor, signReturn, kindOf, isBundleOnly, isPackSet } from "./_lib/books.js";
 import { withPayMark, orderTime, signPay } from "./_lib/payclaim.js";
-import { loadOrder } from "./_lib/orders.js";
+import { loadOrder, saveOrder } from "./_lib/orders.js";
 
 const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
 const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
@@ -250,6 +256,28 @@ export default async function handler(req, res) {
   }
   const recvphone = phone || RECVPHONE_FALLBACK;
 
+  /* 구매자 이름·이메일 — 전자책·도구(items)를 살 때 반드시 받는다(전화번호는 받지 않는다).
+     응원 결제는 이름 없이도 그대로 열리므로 요구하지 않고, 적혀 있으면 형식만 본다. */
+  const buyerName = cleanText(body.name || body.buyerName, 30);
+  const buyerEmailRaw = cleanText(body.email || body.buyerEmail, 80).toLowerCase();
+  const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(buyerEmailRaw);
+  if (items) {
+    if (!buyerName) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "BUYER_NAME_REQUIRED",
+        message: "이름을 적어 주세요. 화면을 새로 고친 뒤 다시 시도해 주세요."
+      });
+    }
+    if (!buyerEmailRaw || !emailOk) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "BUYER_EMAIL_REQUIRED",
+        message: "이메일을 reader@example.com 처럼 적어 주세요. 화면을 새로 고친 뒤 다시 시도해 주세요."
+      });
+    }
+  }
+
   /* 상품명 — 페이앱 결제창·영수증에 그대로 보인다. 실행팩은 다섯 개 이름을 다 이어 붙이면
      잘리므로 구성이 보이는 짧은 이름을 쓴다. */
   const goodname = items
@@ -313,8 +341,7 @@ export default async function handler(req, res) {
   }
   if (openpaytype) params.set("openpaytype", openpaytype);
 
-  const email = cleanText(body.email, 80);
-  if (email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) params.set("recvemail", email);
+  if (emailOk) params.set("recvemail", buyerEmailRaw);
 
   const memo = cleanText(body.memo, 80);
   if (memo) params.set("memo", memo);
@@ -345,6 +372,25 @@ export default async function handler(req, res) {
       ok: false,
       code: "PAYAPP_" + (parsed.errno || parsed.errorCode || "ERROR"),
       message: koreanError(parsed)
+    });
+  }
+
+  /* 전자책·도구 주문 — 결제창을 열기 전에 누가 무엇을 샀는지 먼저 남긴다.
+     페이앱 웹훅·복귀 처리가 같은 주문번호로 결제 상태를 덮어써도 saveOrder 가
+     이름·이메일은 합쳐서 지킨다. 웹훅이 오지 않아도(브라우저를 닫는 등) 기록이 남는다.
+     남기지 못해도 결제 흐름은 멈추지 않는다(saveOrder 가 스스로 실패를 삼킨다). */
+  if (items) {
+    await saveOrder({
+      kind: "books",
+      source: "payapp-request",
+      orderId: oid,
+      mul_no: String(parsed.mul_no || ""),
+      books: items,
+      price,
+      name: buyerName,
+      email: buyerEmailRaw,
+      state: "1",
+      goodname
     });
   }
 
