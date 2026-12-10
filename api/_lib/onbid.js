@@ -227,12 +227,61 @@ function detailUrlOf(item) {
   )}&pbctNo=${encodeURIComponent(c)}&pbctCdtnNo=${encodeURIComponent(d)}`;
 }
 
-/** 목록 응답 한 건 → 화면 목록용 요약 */
+/* 목록 응답에서 화면·카드가 다시 쓸 원본 값만 골라 둔다(상세가 비어도 카드를 채우기 위해) */
+const RAW_KEYS = [
+  "cltrMngNo",
+  "pbctCdtnNo",
+  "onbidCltrno",
+  "onbidPbancNo",
+  "pbctNo",
+  "pbctNsq",
+  "prptDivCd",
+  "prptDivNm",
+  "dspsMthodCd",
+  "dspsMthodNm",
+  "bidDivNm",
+  "bidMethodNm",
+  "cptnMthodNm",
+  "cltrUsgMclsCtgrNm",
+  "cltrUsgSclsCtgrNm",
+  "onbidCltrNm",
+  "usbdNft",
+  "cltrBidBgngDt",
+  "cltrBidEndDt",
+  "apslEvlAmt",
+  "lowstBidPrcIndctCont",
+  "lctnSdnm",
+  "lctnSggnm",
+  "lctnEmdNm",
+  "rqstOrgNm",
+  "orgNm",
+  "evcRsbyTrgtCont",
+  "landSqms",
+  "bldSqms",
+  "alcYn",
+  "dtbtRqrEdtmCont",
+  "thnlImgUrlAdr",
+  "mdfcnDt",
+  "crtnYn",
+  "batcBidYn",
+  "pbctStatCd",
+  "pbctStatNm",
+  "rdnmSdNm",
+  "rdnmSggNm",
+  "rdnm",
+  "rdnmBldNo"
+];
+
+/** 목록 응답 한 건 → 화면 목록용 요약 (+ 상세가 비었을 때 카드에 쓸 raw) */
 export function summarize(item) {
   const appraisalWon = num(item.apslEvlAmt);
   const minWon = num(item.lowstBidPrcIndctCont);
   const begin = onbidDateTime(item.cltrBidBgngDt);
   const end = onbidDateTime(item.cltrBidEndDt);
+  const raw = {};
+  for (const k of RAW_KEYS) {
+    if (item[k] !== undefined && item[k] !== null) raw[k] = item[k];
+  }
   return {
     cltrMngNo: text(item.cltrMngNo),
     pbctCdtnNo: text(item.pbctCdtnNo),
@@ -259,7 +308,8 @@ export function summarize(item) {
         ? formatArea(num(item.landSqms))
         : "",
     thumbnail: text(item.thnlImgUrlAdr),
-    onbidUrl: detailUrlOf(item)
+    onbidUrl: detailUrlOf(item),
+    raw
   };
 }
 
@@ -282,35 +332,49 @@ export async function searchOnbid(input = {}) {
     resultType: "json",
     prptDivCd: prpt,
     dspsMthodCd: text(input.dspsMthodCd) || "0001",
-    onbidCltrNm: q,
     lctnSdnm: text(input.sdm),
-    lctnSggnm: text(input.sggnm),
     lctnEmdNm: text(input.emd)
   };
 
-  const pvcts = input.pvctTrgtYn ? [text(input.pvctTrgtYn)] : ["N", "Y"];
+  /* 1차: 물건명에 검색어가 들어간 것. 2차: 검색어가 ‘~구/시/군/동’이면 소재지 조건으로. */
+  const tries = [{ onbidCltrNm: q, lctnSggnm: text(input.sggnm) }];
+  if (q && !input.sggnm) {
+    if (/(구|군)$/.test(q) || /시$/.test(q)) tries.push({ onbidCltrNm: "", lctnSggnm: q });
+    else if (/(동|읍|면)$/.test(q)) tries.push({ onbidCltrNm: "", lctnEmdNm: q });
+  }
+
   const attempts = [];
-  for (const pvct of pvcts) {
-    const env = await callOnbid(buildUrl(LIST_URL, { ...base, pvctTrgtYn: pvct }));
-    if (!env.ok) {
-      if (String(env.code) === "03") {
-        attempts.push({ pvctTrgtYn: pvct, total: 0 });
-        continue;
+  for (const attempt of tries) {
+    const params = { ...base, ...attempt };
+    for (const pvct of input.pvctTrgtYn ? [text(input.pvctTrgtYn)] : ["N", "Y"]) {
+      const env = await callOnbid(buildUrl(LIST_URL, { ...params, pvctTrgtYn: pvct }));
+      if (!env.ok) {
+        if (String(env.code) === "03") {
+          attempts.push({ by: attempt.onbidCltrNm ? "물건명" : "소재지", pvctTrgtYn: pvct, total: 0 });
+          continue;
+        }
+        return failure(env);
       }
-      return failure(env);
-    }
-    attempts.push({ pvctTrgtYn: pvct, total: env.total, got: env.items.length });
-    if (env.items.length) {
-      return {
-        ok: true,
-        mode: "search",
-        query: q,
-        total: env.total,
+      attempts.push({
+        by: attempt.onbidCltrNm ? "물건명" : "소재지",
         pvctTrgtYn: pvct,
-        prptDivCd: prpt,
-        items: env.items.map(summarize),
-        attempts
-      };
+        total: env.total,
+        got: env.items.length
+      });
+      if (env.items.length) {
+        return {
+          ok: true,
+          mode: "search",
+          query: q,
+          total: env.total,
+          pvctTrgtYn: pvct,
+          prptDivCd: prpt,
+          matchedBy: attempt.onbidCltrNm ? "물건명" : "소재지",
+          items: env.items.map(summarize),
+          attempts
+        };
+      }
+      if (input.pvctTrgtYn) break;
     }
   }
   return {
@@ -472,8 +536,9 @@ export async function gongmaeReport(input = {}) {
   }
 
   const detail = readDetail(detailJson);
-  /* 화면이 함께 보낸 목록 항목(hint)은 상세에 없는 값만 메운다 — 상세가 우선 */
-  const src = { ...(input.hint || {}), ...(detailJson ? flatten(detailJson) : {}) };
+  /* 화면이 함께 보낸 목록 항목(hint.raw)은 상세에 없는 값만 메운다 — 상세가 우선 */
+  const hintRaw = input.hint && input.hint.raw && typeof input.hint.raw === "object" ? input.hint.raw : {};
+  const src = { ...hintRaw, ...(detailJson ? flatten(detailJson) : {}) };
 
   const name = text(src.onbidCltrNm) || text(src.cltrNm);
   const lotRegion = regionOf(src);
@@ -531,6 +596,7 @@ export async function gongmaeReport(input = {}) {
 
   const item = {
     kind: "gongmae",
+    source: "api",
     caseNo: cltrMngNo,
     objNo: 0,
     itemCount: 0,
@@ -569,6 +635,16 @@ export async function gongmaeReport(input = {}) {
     kbPrice: price.kbPrice,
     kbNote: price.kbNote,
     volume12m: price.volume12m,
+    volume: {
+      total: price.volume12m == null ? 0 : price.volume12m,
+      series: [],
+      from: 0,
+      to: 0,
+      months: 0,
+      avg: price.volume12m ? Number((price.volume12m / 12).toFixed(1)) : 0,
+      api: true,
+      range12m: true
+    },
     nearby: price.nearby,
     nearbyVolume: price.nearbyVolume,
     registry,

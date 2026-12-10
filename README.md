@@ -14,6 +14,9 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | 경로 | 설명 |
 | --- | --- |
 | `GET /api/analyze?caseNo=2025타경6271&court=부산지법 동부지원` | 물건분석 리포트(JSON) |
+| `GET /api/analyze?kind=gongmae&q=송파구` | **온비드 공매 물건 검색**(목록: 감정가·최저입찰가·입찰기간·용도·처분방식·유찰) |
+| `GET /api/analyze?kind=gongmae&no=2024-0100-008372` | **온비드 공매 물건분석**(경매와 같은 8항목 + 공매 권리포인트) |
+| `GET /api/analyze?kind=gongmae&probe=1` | 온비드 연동 점검(키·목록·상세 상태, 비밀값 없음) |
 | `GET /api/property?q=2025타경6271&court=부산지법 동부지원` | 대출상담 서식용 기본 부동산 표시(면적·준공·세대수) + 최근 3개월 실거래 + KB시세 |
 | `GET /api/property?q=남양주시 호평동 호평파라곤` | 주소/단지명으로 위와 같은 조회 |
 | `GET /api/trades?lawdCd=26350&ym=202611` | 실거래가 원본 확인용 |
@@ -23,6 +26,48 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
 | `GET /api/interior-vendor` | 인테리어 문의 — 물건지 지역·공종에 맞는 업체 **1곳**만 반환 |
 | `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
+
+### `/api/analyze?kind=gongmae` — 온비드 공매
+
+즐부 허브 물건분석의 **「온비드 공매」 모드**가 씁니다. Vercel Hobby 함수 12개 한도 때문에 새 함수를
+만들지 않고 `/api/analyze` 안에서 `kind=gongmae` 로 갈라집니다.
+
+```
+GET  /api/analyze?kind=gongmae&q=송파구            → { ok, mode:"search", items:[…], total }
+GET  /api/analyze?kind=gongmae&q=2024-0100-008372  → { ok, mode:"detail", item:{…}, meta:{…} }
+GET  /api/analyze?kind=gongmae&no=2024-0100-008372&pbctCdtnNo=6080291
+POST /api/analyze { kind:"gongmae", no:"2024-0100-008372", pbctCdtnNo, hint:{raw:{…}} }
+GET  /api/analyze?kind=gongmae&probe=1             → 키·목록·상세 점검
+```
+
+- 데이터: 공공데이터포털 · 한국자산관리공사 「차세대 온비드」
+  - 목록 `https://apis.data.go.kr/B010003/OnbidRlstListSrvc2/getRlstCltrList2`
+  - 상세 `https://apis.data.go.kr/B010003/OnbidRlstDtlSrvc2/getRlstDtlInf2`
+- 검색은 ① 물건명 부분일치 → ② 검색어가 `~구/시/군/동`이면 소재지 조건, 각각 수의계약 불가(N)·가능(Y) 순으로 시도합니다.
+- 카드의 4~7번(국토부 실거래·거래량·주변 시세)은 `api/_lib/pricing.js` 가 계산하며, 경매 물건분석과 같은 규칙(단지명 → 지번 → 법정동+유사면적)을 씁니다.
+- 공매 특유 항목: 공매보증금, 배분요구종기, 인도·인수 책임, 점유관계, 지분(alcYn), 일괄입찰, 정정여부, 의뢰·공고기관,
+  재산유형(압류재산·국유재산·수탁재산 …), 처분방식(매각·임대), 회차·유찰 횟수. 값이 없으면 비워 두고 `meta.warnings` 에 이유를 남깁니다.
+- 상세 응답의 필드명이 문서와 달라도 버티도록 이름 패턴으로 찾습니다(`deepFind`). 상세가 비면 화면이 보낸 목록 값(`hint.raw`)으로 채웁니다.
+- **필요한 활용신청**: 공공데이터포털에서 「차세대 온비드 부동산 물건목록 조회서비스」와 「부동산 물건상세 조회서비스」.
+  신청하지 않은 키는 게이트웨이가 `30 SERVICE_KEY_IS_NOT_REGISTERED` 로 거절하고, 응답은 `code:"KEY_NOT_REGISTERED"` 입니다(화면은 신청 링크를 띄웁니다).
+  인증키는 `ONBID_SERVICE_KEY` 가 있으면 그것을, 없으면 기존 `DATA_GO_KR_SERVICE_KEY` 를 씁니다(같은 포털 일반 인증키).
+
+### 응답(공매 요약)
+
+```json
+{"ok":true,"mode":"detail","item":{"kind":"gongmae","caseNo":"2024-0100-008372",
+ "court":"온비드 공매 · 기타일반재산","name":"105호 근린생활시설","status":"입찰준비중 · 유찰 7회",
+ "address":{"lot":"서울특별시 서대문구 창천동 72-22 …","area":"36.68㎡"},
+ "rights":{"deposit":"9,530만","assume":"인도·인수 책임 매수자",…},
+ "appraisal":{"value":"15억 1,000만","minPrice":"9억 5,309만","rate":"63%"},
+ "gongmae":{"cltrMngNo":"2024-0100-008372","propertyType":"기타일반재산","allocationDeadline":"2021.05.17",
+             "delivery":"매수자","failedCount":7,"bidStart":"2026.11.02 14:00","onbidUrl":"https://www.onbid.co.kr/…"}},
+ "meta":{"source":"온비드 + 국토교통부 아파트 매매 실거래가","warnings":[]}}
+```
+
+| 환경변수 | 필수 | 설명 |
+| --- | --- | --- |
+| `ONBID_SERVICE_KEY` | - | 온비드 전용 키(있으면 우선). 없으면 `DATA_GO_KR_SERVICE_KEY` 사용 |
 
 ### `/api/analyze` 파라미터
 
