@@ -9,6 +9,7 @@ import { handlePreflight, sendJson } from "./_lib/http.js";
 import { analyze } from "./_lib/analyze.js";
 import { track } from "./_lib/track.js";
 import { normalizeCaseNo, splitItemSuffix } from "./_lib/case.js";
+import { findCaseCourt } from "./_lib/court.js";
 import { searchOnbid, gongmaeReport, onbidProbe, looksLikeCltrMngNo } from "./_lib/onbid.js";
 
 export default async function handler(req, res) {
@@ -93,10 +94,54 @@ export default async function handler(req, res) {
     });
   }
 
+  /* ---------------- 법원 자동 검색 ----------------
+     kind=court  → 사건번호만으로 전국 법원을 훑어 법원 후보만 돌려준다(물건분석 없이, 빠르게).
+     court=auto  → 찾은 법원으로 바로 물건분석까지. 후보가 여럿이면 고르게 목록을 돌려준다. */
+  if (kind === "court" || kind === "courtsearch" || params.findCourt === "1") {
+    try {
+      const found = await findCaseCourt({ caseNo, itemNo: wantItemNo });
+      return sendJson(req, res, 200, found, found.ok ? 60 * 10 : 60);
+    } catch (err) {
+      return sendJson(req, res, 500, {
+        ok: false,
+        code: "INTERNAL",
+        message: String(err && err.message ? err.message : err)
+      });
+    }
+  }
+
+  const courtRaw = String(params.court || "").trim();
+  const wantsAutoCourt = !courtRaw || /^(auto|자동|자동검색|자동\s*검색|전체|all)$/.test(courtRaw.replace(/\s*\(전체\)$/, ""));
+  let autoCourt = null;
+  if (wantsAutoCourt && (params.auto === "1" || params.auto === "true" || /auto|자동|전체/i.test(courtRaw))) {
+    try {
+      const found = await findCaseCourt({ caseNo, itemNo: wantItemNo });
+      if (!found.ok) return sendJson(req, res, 200, found, 60);
+      if (found.matches.length > 1) {
+        return sendJson(req, res, 200, {
+          ok: false,
+          code: "AMBIGUOUS",
+          message: `같은 사건번호가 법원 ${found.matches.length}곳에 있습니다 — 물건 주소를 보고 법원을 골라 주세요.`,
+          caseNo,
+          itemNo: wantItemNo,
+          matches: found.matches,
+          tried: found.tried
+        }, 60);
+      }
+      autoCourt = { court: found.matches[0].court, tried: found.tried, ms: found.ms };
+    } catch (err) {
+      return sendJson(req, res, 500, {
+        ok: false,
+        code: "INTERNAL",
+        message: String(err && err.message ? err.message : err)
+      });
+    }
+  }
+
   try {
     const result = await analyze({
       caseNo,
-      court: String(params.court || "").trim(),
+      court: autoCourt ? autoCourt.court : courtRaw,
       itemNo: wantItemNo,
       address: String(params.address || "").trim(),
       aptName: String(params.aptName || params.name || "").trim(),
@@ -107,6 +152,10 @@ export default async function handler(req, res) {
     /* 물건번호가 없는 사건 — 화면이 물건 목록에서 다시 고를 수 있게 목록과 함께 돌려 준다 */
     if (result && result.ok === false && result.code === "ITEM_NOT_FOUND") {
       return sendJson(req, res, 404, result, 60);
+    }
+    /* 법원을 자동으로 찾아 조회했으면 어느 법원이었는지 화면에 알린다 */
+    if (autoCourt && result && result.meta) {
+      result.meta.autoCourt = autoCourt;
     }
     // 실거래/경매를 제대로 못 채운 응답은 오래 캐시하지 않는다(일시 장애가 6시간 굳지 않도록).
     const solid =

@@ -134,6 +134,158 @@ export async function searchCase({ courtName, caseNo }) {
   return { ok: true, code: "OK", raw: json, courtCode };
 }
 
+/* ------------------------------------------------------------
+   법원 자동 검색 — 사건번호만으로 전국 법원을 훑어 그 사건의 법원을 찾는다.
+   같은 사건번호(예: 2024타경6934)가 다른 법원에도 있을 수 있어서, 처음 만난
+   한 곳에서 멈추지 않고 전국 60곳을 다 확인해 후보를 모두 모은다.
+   물건번호를 함께 받으면 그 물건이 있는 법원만 후보로 남긴다.
+   ------------------------------------------------------------ */
+const CASE_COURT_TTL_MS = 1000 * 60 * 10;
+const caseCourtCache = new Map(); /* `${caseNo}|${itemNo}` → { result, at } */
+
+async function postCaseSearch(courtCode, caseNo, headers) {
+  let res;
+  try {
+    res = await fetchText(
+      SEARCH_URL,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ dma_srchCsDtlInf: { cortOfcCd: courtCode, csNo: caseNo } })
+      },
+      15000
+    );
+  } catch (err) {
+    return { ok: false, code: "NETWORK", message: String(err && err.message ? err.message : err) };
+  }
+  let json = null;
+  try {
+    json = JSON.parse(res.text);
+  } catch {
+    json = null;
+  }
+  if (!json) return { ok: false, code: "BAD_RESPONSE", message: "대법원 응답을 해석하지 못했습니다." };
+  if (json?.data?.ipcheck === false || String(json?.message || "").includes("차단")) {
+    return { ok: false, code: "IP_BLOCKED", message: json.message || "대법원 서버가 이 서버의 IP를 차단했습니다." };
+  }
+  if (json?.errors) {
+    return { ok: false, code: "COURT_ERROR", message: json.errors.errorMessage || "대법원 조회 오류" };
+  }
+  if (json?.status === 204) {
+    return { ok: false, code: "NOT_FOUND", message: json.message || "조회되는 사건번호 정보가 없습니다." };
+  }
+  if (!json?.data?.dma_csBasInf) {
+    return { ok: false, code: "NOT_FOUND", message: json?.message || "사건 정보가 없습니다." };
+  }
+  return { ok: true, code: "OK", raw: json };
+}
+
+/**
+ * 사건번호로 법원 후보를 찾는다.
+ * @param {{caseNo:string, itemNo?:number, concurrency?:number}} input
+ * @returns {Promise<{ok:boolean, caseNo:string, itemNo:number, matches:Array, tried:number,
+ *                    ms:number, code?:string, message?:string, cached?:boolean}>}
+ */
+export async function findCaseCourt(input = {}) {
+  const caseNo = String(input.caseNo || "").trim();
+  const wantItem = Number(input.itemNo) > 0 ? Math.floor(Number(input.itemNo)) : 0;
+  if (!caseNo) {
+    return { ok: false, code: "CASE_NO_REQUIRED", message: "타경번호가 필요합니다. 예: 2025타경6271" };
+  }
+
+  const cacheKey = `${caseNo}|${wantItem}`;
+  const cached = caseCourtCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CASE_COURT_TTL_MS) {
+    return { ...cached.result, cached: true };
+  }
+
+  const started = Date.now();
+  const cookie = await getSessionCookie();
+  const headers = { ...HEADERS };
+  if (cookie) headers.Cookie = cookie;
+
+  const matches = [];
+  let tried = 0;
+  let blocked = false;
+  let errors = 0;
+  let cursor = 0;
+  const width = Math.min(Math.max(Number(input.concurrency) || 5, 1), 8);
+
+  async function worker() {
+    while (!blocked && cursor < COURTS.length) {
+      const court = COURTS[cursor++];
+      tried += 1;
+      const found = await postCaseSearch(court.code, caseNo, headers);
+      if (!found.ok) {
+        if (found.code === "IP_BLOCKED") { blocked = true; return; }
+        if (found.code !== "NOT_FOUND") errors += 1;
+        continue;
+      }
+      let info;
+      try {
+        info = extractCaseInfo(found.raw, wantItem || 1);
+      } catch {
+        errors += 1;
+        continue;
+      }
+      /* 물건번호를 지정했는데 그 법원 사건에 그 물건이 없으면 다른 사건이다 */
+      if (wantItem > 1 && !info.itemFound) continue;
+      matches.push({
+        court: info.info.court || courtNameOf(court.code) || court.name,
+        courtShort: court.name,
+        courtCode: court.code,
+        itemNo: info.objNo || wantItem || 1,
+        itemCount: info.itemCount || 0,
+        address: info.info.address || "",
+        road: info.info.road || "",
+        building: info.info.building || "",
+        appraisal: info.info.appraisal || 0,
+        minPrice: info.info.minPrice || 0,
+        saleDate: info.info.saleDate || "",
+        status: info.info.status || "",
+        items: (info.items || []).map((it) => ({
+          objNo: it.objNo,
+          building: it.building || "",
+          address: it.address || "",
+          appraisal: it.appraisal || 0,
+          minPrice: it.minPrice || 0,
+          saleDate: it.saleDate || ""
+        }))
+      });
+    }
+  }
+
+  await Promise.all(Array.from({ length: width }, () => worker()));
+
+  const result = matches.length
+    ? {
+        ok: true,
+        caseNo,
+        itemNo: wantItem || 1,
+        matches,
+        tried,
+        ms: Date.now() - started,
+        partial: blocked || errors > 0
+      }
+    : {
+        ok: false,
+        code: blocked ? "IP_BLOCKED" : "CASE_NOT_FOUND",
+        caseNo,
+        itemNo: wantItem || 1,
+        matches: [],
+        tried,
+        ms: Date.now() - started,
+        partial: blocked || errors > 0,
+        message: blocked
+          ? "대법원 서버가 잠시 조회를 막고 있습니다. 몇 분 뒤 다시 시도해 주세요."
+          : `전국 법원 ${tried}곳에서 ${caseNo} 사건을 찾지 못했습니다 — 법원을 직접 골라 다시 시도해 보세요.`
+      };
+
+  /* 차단·서버 오류로 끝난 훑기는 기억하지 않는다 */
+  if (!result.partial) caseCourtCache.set(cacheKey, { result, at: Date.now() });
+  return result;
+}
+
 /* 결과 코드 매핑 (법원경매정보 코드값) */
 const USAGE_CODES = {
   "01": "아파트",
