@@ -213,10 +213,20 @@ DELETE /api/support-comments?id=c...    헤더 x-admin-token: <SUPPORT_ADMIN_TOK
 ```
 POST   /api/challenge  { kind, round?, name, phone, teatime?, finisher?, memo?, hp? }
 GET    /api/challenge                    공개 — 익명 집계만
+GET    /api/challenge?check=1&nickname=정기철   완주 점검 (네이버 카페 실시간, 5분 캐시)
 GET    /api/challenge?admin=1&month=2026-12&kind=&q=   관리자 — 목록 (헤더 x-admin-token)
 PATCH  /api/challenge  { id, depositChecked?, chartChecked?, adminNote? }
 DELETE /api/challenge?id=ch...
 ```
+
+- **완주 점검** (`?check=1&nickname=`): 네이버 카페 「즐기는 부자들」(clubid `31033974`)의
+  물건검색 게시판(`menuId=21`)과 최종 검산도표 게시판(`menuId=28`)을 공개 목록 API로 읽어,
+  요청한 닉네임 **한 명**의 월별 글 수와 검산도표 등록 여부만 돌려줍니다 — 남의 명단·글 수는 돌려주지 않습니다.
+  판정은 15건 이상 + 검산도표 = `완주`(지속 3만·24회 이상 무료, 중단 환급 가능),
+  글은 있는데 모자람 = `진행중`(재도전 10만), 글 없음 = `신규`(재도전 10만). 신청서 저장 시 이 결과도 `cafe` 로 함께 남습니다.
+  월별 게시판은 5분 메모리 캐시(최대 25쪽·12초 예산).
+- **월 정산**(`ledger`): 기존 완주자 입금 · 신규·재도전 입금 · 티타임만 입금 · 중단 환급(1인 7만 원) · 실수익금을 월별·전체로 계산합니다.
+- **인원별 누적**(`people`): 이름+연락처로 묶어 신청 횟수·완주(검산도표 완료) 횟수·최근 월/회차 — 관리자 응답에만 넣습니다.
 
 - 저장소는 **Vercel Blob** 비공개 스토어의 `challenge/applications.json` 한 파일(최근 20,000건 · 사실상 영구 누적). `ifMatch`(ETag) 동시성 제어는 support-comments 와 같다.
   지우지 않는 한 지난달 신청도 그대로 남고, 관리자 화면의 월 선택·엑셀(CSV)에서 그대로 꺼내 쓴다.

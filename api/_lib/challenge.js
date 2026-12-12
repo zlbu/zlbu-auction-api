@@ -10,10 +10,18 @@
  *     → { ok:true, month, counts:{ total, continue, newRetry, pause, teatime, deposit, chart }, updatedAt }
  *     이름·연락처·메모 같은 개인정보는 절대 내보내지 않는다. 익명 집계 수치만.
  *
+ *   GET    /api/challenge?check=1&nickname=정기철[&month=2026-12]   (공개)
+ *     → { ok:true, nickname, results:[{month,posts,chart,verdict}], best, suggest:{kind,fee,label,refund,reason} }
+ *     네이버 카페 「즐기는 부자들」(clubid 31033974) 의 물건검색(menu 21)·최종검산도표(menu 28)를 읽어
+ *     요청한 닉네임 한 명의 글 수·검산도표 등록 여부만 계산한다 — 남의 명단은 돌려주지 않는다.
+ *     월별 게시판은 5분 캐시. 판정: 15건 이상 + 검산도표 = done(지속·환급 가능),
+ *     글은 있는데 모자람 = progress(재도전 10만), 글 없음 = none(신규 10만).
+ *
  *   GET    /api/challenge?admin=1    (관리자: 헤더 x-admin-token 또는 ?token=)
  *     → { ok:true, month?, counts, sums:{ overall:{count,fee,feePaid}, byMonth:{…} }, months:[…], items:[…] }
  *     ?month=2026-12 · ?kind=continue · ?q=이름/전화 끝자리 로 거른다.
  *     sums = 신청 건마다 서버가 계산해 붙여 둔 fee(입금 예정 금액)의 월별·전체 합계.
+ *     ledger = 월 정산(기존 완주자·신규·티타임·중단 환급·실수익금), people = 인원별 누적 신청·완주 횟수.
  *
  *   PATCH  /api/challenge            (관리자)
  *     { id, depositChecked?, chartChecked?, adminNote? }
@@ -35,7 +43,7 @@
  */
 
 import { put, get } from "@vercel/blob";
-import { handlePreflight, sendJson } from "./http.js";
+import { handlePreflight, sendJson, fetchJson } from "./http.js";
 
 const STORE_PATH = "challenge/applications.json";
 const STORE_VERSION = 1;
@@ -66,6 +74,21 @@ const ROUNDS = new Map([
 
 const FEE_NEW = 100000;
 const FEE_TEATIME = 25000;
+/* 중단·휴식 환급 — 장부(물건_검색_챌린지 xlsx 「챌린지결과」 시트) 기준 1인 7만 원. */
+const REFUND_PER_PERSON = 70000;
+
+/* 네이버 카페 즐기는 부자들(31033974) — 완주 점검
+   21 = *물건검색 챌린지(첫시작)   28 = 최종 검산도표
+   공개 목록 API 만 읽는다(로그인 없음). 월별로 5분 캐시. */
+const CAFE_CLUB = "31033974";
+const CAFE_MENU_POSTS = 21;
+const CAFE_MENU_CHART = 28;
+const CAFE_CACHE_MS = 5 * 60 * 1000;
+const CAFE_MAX_PAGES = 25;
+const CAFE_BUDGET_MS = 12000;
+const CAFE_PER_PAGE = 50;
+const PASS_POSTS = 15;
+const cafeCache = new Map();
 
 /* 서버 인스턴스마다 하나 — 같은 사람이 연달아 넣는 것만 막는 정도로 쓴다. */
 const lastByIp = new Map();
@@ -119,6 +142,135 @@ function normalizePhone(value) {
 function kstMonth(date) {
   const d = date || new Date();
   return new Date(d.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 7);
+}
+
+function prevMonth(month) {
+  const [y, m] = String(month).split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 2, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+function monthRange(month) {
+  const [y, m] = String(month).split("-").map(Number);
+  return {
+    start: Date.UTC(y, m - 1, 1) - 9 * 3600 * 1000,
+    end: Date.UTC(y, m, 1) - 9 * 3600 * 1000
+  };
+}
+
+/* 카페 게시판 하나를 월 단위로 훒어 작성자별 글 수를 센다(닉네임만 쓰고 명단은 내보내지 않는다). */
+async function scanCafeMenu(menuId, month) {
+  const key = menuId + ":" + month;
+  const hit = cafeCache.get(key);
+  if (hit && Date.now() - hit.at < CAFE_CACHE_MS) return hit;
+
+  const { start, end } = monthRange(month);
+  const byNick = Object.create(null);
+  const deadline = Date.now() + CAFE_BUDGET_MS;
+  let pages = 0, seen = 0, partial = false, failed = null;
+
+  for (let page = 1; page <= CAFE_MAX_PAGES; page++) {
+    if (Date.now() > deadline) { partial = true; break; }
+    const u =
+      "https://apis.naver.com/cafe-web/cafe2/ArticleListV2dot1.json" +
+      "?search.clubid=" + CAFE_CLUB +
+      "&search.menuid=" + menuId +
+      "&search.page=" + page +
+      "&search.perPage=" + CAFE_PER_PAGE;
+    let list = null;
+    let hasNext = false;
+    try {
+      const r = await fetchJson(u, { headers: { "User-Agent": "Mozilla/5.0 (compatible; zlbu-challenge/1.0)" } }, 6000);
+      const res = r.json && r.json.message && r.json.message.result;
+      if (!res) { failed = "네이버 카페 응답을 읽지 못했습니다."; break; }
+      list = Array.isArray(res.articleList) ? res.articleList : [];
+      hasNext = !!res.hasNext;
+    } catch (e) {
+      failed = "네이버 카페에 연결하지 못했습니다.";
+      break;
+    }
+    pages += 1;
+    if (!list.length) break;
+
+    let older = false;
+    for (const a of list) {
+      seen += 1;
+      const t = Number(a.writeDateTimestamp) || 0;
+      if (t < start) { older = true; continue; }
+      if (t >= end) continue;
+      const nick = String(a.writerNickname || "").trim();
+      if (nick) byNick[nick] = (byNick[nick] || 0) + 1;
+    }
+    if (older || !hasNext) break;
+  }
+
+  const value = { at: Date.now(), month, menuId, byNick, pages, seen, partial, failed };
+  cafeCache.set(key, value);
+  return value;
+}
+
+/* 점검 대상 월 — 말일 신청 기간(21일~)엔 당월, 그 전엔 전월을 먼저 본다. */
+function targetMonths(now) {
+  const day = Number(new Date((now || new Date()).getTime() + 9 * 3600 * 1000).toISOString().slice(8, 10));
+  const cur = kstMonth(now);
+  const prev = prevMonth(cur);
+  return day >= 21 ? [cur, prev] : [prev, cur];
+}
+
+/* 요청한 닉네임 하나만 본다 — 남의 글 수·명단은 돌려주지 않는다. */
+async function checkNickname(nickname, months) {
+  const nick = String(nickname || "").trim();
+  const results = [];
+  for (const m of months) {
+    const posts = await scanCafeMenu(CAFE_MENU_POSTS, m);
+    const chart = await scanCafeMenu(CAFE_MENU_CHART, m);
+    const postCount = posts.byNick[nick] || 0;
+    const chartCount = chart.byNick[nick] || 0;
+    const verdict = postCount >= PASS_POSTS && chartCount > 0 ? "done" : (postCount > 0 || chartCount > 0 ? "progress" : "none");
+    results.push({
+      month: m,
+      posts: postCount,
+      chart: chartCount > 0,
+      verdict,
+      partial: !!(posts.partial || chart.partial),
+      error: posts.failed || chart.failed || null
+    });
+  }
+
+  const done = results.filter(function (r) { return r.verdict === "done"; })[0];
+  const best = done || results.slice().sort(function (a, b) { return b.posts - a.posts; })[0] || null;
+
+  let suggest;
+  if (best && best.verdict === "done") {
+    suggest = {
+      kind: "continue",
+      fee: 30000,
+      label: "지속 완주자 3만 원",
+      refund: true,
+      reason: best.month.slice(5) + "월 물건검색 " + best.posts + "건 · 검산도표 완료 — 24회 이상이면 무료"
+    };
+  } else if (best && best.verdict === "progress") {
+    const miss = [];
+    if (best.posts < PASS_POSTS) miss.push("물건검색 " + best.posts + "/" + PASS_POSTS + "건");
+    if (!best.chart) miss.push("검산도표 미등록");
+    suggest = {
+      kind: "new",
+      fee: 100000,
+      label: "신규·재도전 10만 원",
+      refund: false,
+      reason: best.month.slice(5) + "월 " + miss.join(" · ") + " — 이번엔 재도전으로"
+    };
+  } else {
+    suggest = {
+      kind: "new",
+      fee: 100000,
+      label: "신규·재도전 10만 원",
+      refund: false,
+      reason: "해당 월에 남긴 글이 없습니다 — 신규로 시작"
+    };
+  }
+
+  return { nickname: nick, checkedAt: new Date().toISOString(), results, best, suggest };
 }
 
 function newId() {
@@ -246,6 +398,60 @@ function moneyOf(list) {
   return { count: list.length, fee, feePaid };
 }
 
+/* 월 정산 — 기존 완주자 입금(3만·24회 이상 무료) · 신규·재도전 입금(10만) · 티타임만(2.5만)
+   · 중단 환급(1인 7만) · 실수익금. 장부의 「챌린지결과」 시트와 같은 셈이다. */
+function ledgerOf(list, month) {
+  let cont = 0, contFee = 0, nw = 0, nwFee = 0, tea = 0, teaFee = 0, pause = 0;
+  for (const c of list) {
+    const fee = Number(c.fee) || 0;
+    if (c.kind === "continue") { cont += 1; contFee += fee; }
+    else if (c.kind === "new") { nw += 1; nwFee += fee; }
+    else if (c.kind === "teatime") { tea += 1; teaFee += fee; }
+    else if (c.kind === "pause") { pause += 1; }
+  }
+  const refund = pause * REFUND_PER_PERSON;
+  const received = contFee + nwFee + teaFee;
+  return {
+    month: month || "",
+    continueCount: cont, continueFee: contFee,
+    newCount: nw, newFee: nwFee,
+    teatimeCount: tea, teatimeFee: teaFee,
+    pauseCount: pause, refund, received, income: received - refund
+  };
+}
+
+/* 인원별 누적 — 이름+연락처(숫자)로 묶어 몇 번 신청했고 몇 번 완주했는지.
+   완주 = 그 달 신청 건에 「검산도포 완료」가 찍힌 것. */
+function peopleOf(items) {
+  const map = new Map();
+  for (const c of items) {
+    const key = String(c.phone || "").replace(/[^\d]/g, "") || "n:" + String(c.name || "").trim();
+    const p = map.get(key) || { name: c.name, phone: c.phone || "", count: 0, done: 0, fee: 0, months: [], lastAt: "", lastRound: "", lastMonth: "" };
+    p.count += 1;
+    if (c.chartChecked) p.done += 1;
+    p.fee += Number(c.fee) || 0;
+    if (c.month && p.months.indexOf(c.month) < 0) p.months.push(c.month);
+    if (!p.lastAt || c.createdAt > p.lastAt) {
+      p.lastAt = c.createdAt;
+      p.name = c.name;
+      p.phone = c.phone || p.phone;
+      p.lastRound = c.round || "";
+      p.lastMonth = c.month || "";
+    }
+    map.set(key, p);
+  }
+  const list = Array.from(map.values()).map(function (p) {
+    return {
+      name: p.name, phone: p.phone, count: p.count, done: p.done, fee: p.fee,
+      monthCount: p.months.length, lastRound: p.lastRound, lastMonth: p.lastMonth, lastAt: p.lastAt
+    };
+  });
+  list.sort(function (a, b) {
+    return b.count - a.count || b.done - a.done || String(a.name).localeCompare(String(b.name), "ko");
+  });
+  return list;
+}
+
 /* 관리자 목록 — 최신순. */
 function adminView(c) {
   return {
@@ -266,6 +472,7 @@ function adminView(c) {
     chartChecked: !!c.chartChecked,
     chartCheckedAt: c.chartCheckedAt || null,
     adminNote: c.adminNote || "",
+    cafe: c.cafe || null,
     createdAt: c.createdAt
   };
 }
@@ -356,6 +563,25 @@ export async function challengeHandler(req, res) {
       ? String(body.month)
       : kstMonth();
 
+    /* 완주 점검 결과를 신청서에 함께 남긴다 — 숫자는 서버가 직접 센 값만 넣는다. */
+    let cafe = null;
+    try {
+      const chk = await checkNickname(name, targetMonths());
+      if (chk.best) {
+        cafe = {
+          nickname: chk.nickname,
+          month: chk.best.month,
+          posts: chk.best.posts,
+          chart: !!chk.best.chart,
+          verdict: chk.best.verdict,
+          partial: !!chk.best.partial,
+          checkedAt: chk.checkedAt
+        };
+      }
+    } catch (e) {
+      cafe = null;
+    }
+
     const ip = clientIp(req);
     const now = Date.now();
     const state = lastByIp.get(ip) || { at: 0, hourStart: now, hourCount: 0 };
@@ -403,6 +629,7 @@ export async function challengeHandler(req, res) {
       chartChecked: false,
       chartCheckedAt: null,
       adminNote: "",
+      cafe,
       createdAt: new Date().toISOString()
     };
 
@@ -448,6 +675,32 @@ export async function challengeHandler(req, res) {
 
   /* ---------- 조회 (공개 집계 / 관리자 목록) ---------- */
   if (req.method === "GET") {
+    /* 완주 점검 — 요청한 닉네임 하나의 글 수·검산도표 여부·판정만 돌려준다. */
+    if (url.searchParams.get("check")) {
+      const nickname = cleanText(url.searchParams.get("nickname") || url.searchParams.get("name") || "", MAX_NAME);
+      if (!nickname) {
+        return sendJson(req, res, 400, {
+          ok: false,
+          code: "NICKNAME_REQUIRED",
+          message: "확인할 카페 닉네임을 적어 주세요."
+        });
+      }
+      const monthParamCheck = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(url.searchParams.get("month") || ""))
+        ? String(url.searchParams.get("month"))
+        : "";
+      try {
+        const chk = await checkNickname(nickname, monthParamCheck ? [monthParamCheck] : targetMonths());
+        return sendJson(req, res, 200, { ok: true, cafe: { club: "즐기는 부자들", menuPosts: CAFE_MENU_POSTS, menuChart: CAFE_MENU_CHART, passPosts: PASS_POSTS }, ...chk });
+      } catch (err) {
+        console.error("[challenge] cafe check failed:", err && err.name + ": " + err.message);
+        return sendJson(req, res, 502, {
+          ok: false,
+          code: "CAFE_UNAVAILABLE",
+          message: "카페 점검을 지금 하지 못했습니다. 잠시 뒤 다시 눌러 주세요."
+        }, 30);
+      }
+    }
+
     const store = await readStore();
     if (!store.ok) {
       return sendJson(req, res, 503, {
@@ -509,6 +762,8 @@ export async function challengeHandler(req, res) {
     }
     const sums = { overall: moneyOf(store.items), byMonth: {} };
     Object.keys(byMonth).forEach(function (m) { sums.byMonth[m] = moneyOf(byMonth[m]); });
+    const ledger = { overall: ledgerOf(store.items, ""), byMonth: {} };
+    Object.keys(byMonth).forEach(function (m) { ledger.byMonth[m] = ledgerOf(byMonth[m], m); });
 
     return sendJson(req, res, 200, {
       ok: true,
@@ -516,6 +771,8 @@ export async function challengeHandler(req, res) {
       months: months.length ? months : [kstMonth()],
       counts: countsOf(store.items, monthParam || kstMonth()),
       sums,
+      ledger,
+      people: peopleOf(store.items),
       total: list.length,
       updatedAt: store.updatedAt,
       items: list.slice(0, MAX_KEEP).map(adminView)
