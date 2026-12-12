@@ -8,6 +8,9 @@
  *     같은 달에 같은 이름(「(N회)」를 뗀 기본 이름)이 이미 있으면 409 DUPLICATE_NAME 로 막는다.
  *     tailText = 방금 신청한 사람까지 넣은 이번 달 꼬리물기 글(오픈채팅방에 붙여넣는 양식 그대로).
  *       닉네임(누적회)·입완·참여/불참만 넣고 연락처·입금액은 넣지 않는다.
+ *       맨 위 두 줄은 화면 맨 상단 헤더와 같은 기준(2026-12-12 지시로 한 달 앞당김):
+ *         1행 「{이번달}월 {이번달회차}회 완주 검산」 / 2행 「{다음달}월 {다음달회차}회 신청 꼬리물기」
+ *         예) 2026년 12월 → 「12월 31회 완주 검산」 / 「1월 32회 신청 꼬리물기」
  *
  *   GET    /api/challenge            (공개)
  *     → { ok:true, month, counts:{ total, continue, newRetry, pause, teatime, deposit, chart }, updatedAt }
@@ -176,6 +179,12 @@ function kstMonth(date) {
 function prevMonth(month) {
   const [y, m] = String(month).split("-").map(Number);
   const d = new Date(Date.UTC(y, m - 2, 1));
+  return d.toISOString().slice(0, 7);
+}
+
+function nextMonth(month) {
+  const [y, m] = String(month).split("-").map(Number);
+  const d = new Date(Date.UTC(y, m, 1));
   return d.toISOString().slice(0, 7);
 }
 
@@ -686,7 +695,7 @@ function tailJoinOf(p) { return (p.join === "불참" || p.join === "참여") ? p
 /* 사람 목록 + 명예의 전당 → 꼬리물기 글. 이번 달 신청자(applied)만 넣는다. */
 function buildTailText(people, hall, hallAlias, month) {
   const cur = month || kstMonth();
-  const prev = prevMonth(cur);
+  const next = nextMonth(cur);
   const flatHall = tailFlatHall(hall, hallAlias);
   const g = { "24": [], "20": [], "12": [], "6": [], "3": [], "2": [], "new": [], "pause": [], hall: [], noCount: [], teatime: 0 };
   for (const p of people || []) {
@@ -701,9 +710,12 @@ function buildTailText(people, hall, hallAlias, month) {
     g[b].push(p);
   }
 
+  /* 맨 위 두 줄은 화면 맨 상단 헤더(이번 달 완주 검산 / 다음 달 챌린지 신청)와 같은 기준이다.
+     2026-12-12 지시로 한 달 앞당겼다 — 1행 이번 달 검산, 2행 다음 달 신청 꼬리물기.
+     예) 2026년 12월 → 「12월 31회 완주 검산」 / 「1월 32회 신청 꼬리물기」 */
   const out = [];
-  out.push(tailMonthWord(prev) + " " + tailRoundOf(prev) + "회 완주 검산");
-  out.push(tailMonthWord(cur) + " " + tailRoundOf(cur) + "회 신청 꼬리물기");
+  out.push(tailMonthWord(cur) + " " + tailRoundOf(cur) + "회 완주 검산");
+  out.push(tailMonthWord(next) + " " + tailRoundOf(next) + "회 신청 꼬리물기");
   out.push("");
   out.push("명예의 전당");
   out.push((hall || []).join(" "));
