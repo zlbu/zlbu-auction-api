@@ -607,8 +607,7 @@ async function peoplePayload(store, items, month) {
       doneMonths: p.doneMonths,
       manualTotal: p.manualTotal,
       manualMonth: p.manualMonth || "",
-      manualJoin: p.manualJoin,
-      updatedAt: new Date().toISOString()
+      manualJoin: p.manualJoin
     };
   }
   const next = {
@@ -1174,7 +1173,6 @@ export async function challengeHandler(req, res) {
         if (Object.prototype.hasOwnProperty.call(row, "join")) {
           p.manualJoin = row.join === "참여" || row.join === "불참" ? row.join : "";
         }
-        p.updatedAt = new Date().toISOString();
         saved.people[key] = p;
       }
       try {
