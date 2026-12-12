@@ -83,6 +83,30 @@ GET  /api/analyze?kind=gongmae&probe=1             → 키·목록·상세 점�
 | `nearby=0` | - | | 주변 시세 계산 생략(빠름) |
 | `debug=1` | - | | 대법원 원본 응답 포함 |
 
+
+### 물건 종류별 실거래(4~7번) — `api/_lib/rtms-types.js`
+
+물건분석 카드의 4~7번은 **법원 물건용도**에 맞는 국토부 실거래 데이터셋으로 계산합니다
+(`useName`: 아파트 / 연립·다세대 / 단독주택 / 상가·업무용 / 오피스텔 / 토지).
+
+| 물건 용도 | 데이터셋 | 오퍼레이션 | 활용신청(공공데이터포털) |
+| --- | --- | --- | --- |
+| 아파트 | 아파트 매매 | `RTMSDataSvcAptTradeDev` | 승인됨(현 키) |
+| 연립·다세대 | 연립다세대 매매 | `RTMSDataSvcRHTrade` | **필요** · https://www.data.go.kr/data/15126467/openapi.do |
+| 오피스텔 | 오피스텔 매매 | `RTMSDataSvcOffiTrade` | **필요** · https://www.data.go.kr/data/15126464/openapi.do |
+| 단독주택 | 단독/다가구 매매 | `RTMSDataSvcSHTrade` | **필요** · https://www.data.go.kr/data/15126465/openapi.do |
+| 상가·업무용·공장 | 상업업무용 매매 | `RTMSDataSvcNrgTrade` | **필요** · https://www.data.go.kr/data/15126463/openapi.do |
+| 토지 | 토지 매매 | `RTMSDataSvcLandTrade` | **필요** · https://www.data.go.kr/data/15126466/openapi.do |
+
+- 활용신청은 모두 **자동승인**이다. 같은 포털 일반 인증키(`DATA_GO_KR_SERVICE_KEY`)로 신청만 하면
+  바로 조회되고, 승인 전에는 게이트웨이가 `SERVICE_KEY_IS_NOT_REGISTERED`(30)로 거절한다.
+- 승인 전이어도 화면이 비지 않게: 같은 유형 거래는 **0건으로 단정하지 않고**
+  `item.market.typeUnavailable`·`needApply{label,url}` 로 이유와 신청 링크를 내려주고,
+  6·7번(주변 시세·거래량)은 **아파트 매매 실거래로 계산**해 `fallbackNote` 로 밝힌다.
+- 응답 `item.market` = `{kind,label,unit,dataset,datasetLabel,typeMatched,nearbyDataset,nearbyLabel,note,fallback,fallbackNote,typeUnavailable,needApply}`
+- 점검: `GET /api/probe?lawdCd=46770&ym=202611` → `datasets.{apt,rh,offi,sh,nrg,land}` 에
+  각 데이터셋의 `ok/code/count/sample` 이 나온다(키 승인 상태 확인용).
+
 ### 응답(요약)
 
 ```json
