@@ -78,6 +78,7 @@ function areaTally(items) {
  * 법원·온비드 자료에 전용면적이 없을 때 같은 단지 실거래로 물건 면적을 추정한다.
  *  · 동을 알 수 있으면 그 동의 거래를 먼저 본다 — 한 동이 한 평형인 단지가 대부분이다.
  *  · 동 거래가 여러 평형으로 갈리면(대표 면적이 80% 미만) 단지 전체 대표 면적으로 되돌린다.
+ *  · 거래 3건 미만인 동은 우연히 한 평형만 잡힐 수 있어 동 기준을 쓰지 않는다.
  *  · source 는 화면에 그대로 붙는 문구다("{동}동 실거래 기준" / "실거래 기준").
  */
 export function inferAreaFromTrades(matched = [], { dong = "" } = {}) {
@@ -91,7 +92,7 @@ export function inferAreaFromTrades(matched = [], { dong = "" } = {}) {
     );
     const dongTally = areaTally(dongItems);
     const dongTotal = dongTally.reduce((sum, row) => sum + row.count, 0);
-    if (dongTotal >= 2 && dongTally[0].count / dongTotal >= 0.8) {
+    if (dongTotal >= 3 && dongTally[0].count / dongTotal >= 0.8) {
       return {
         area: dongTally[0].area,
         source: `${dongKey}동 실거래 기준`,
