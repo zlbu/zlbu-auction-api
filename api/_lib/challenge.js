@@ -17,15 +17,26 @@
  *     월별 게시판은 5분 캐시. 판정: 15건 이상 + 검산도표 = done(지속·환급 가능),
  *     글은 있는데 모자람 = progress(재도전 10만), 글 없음 = none(신규 10만).
  *
- *   GET    /api/challenge?admin=1&roster=1   (관리자)
- *     → { ok:true, roster:{ v, source:{month,round,file,sheet}, hall:[…], hallAlias:[[…]],
- *          bands:{ "24":[…], "20":[…], "12":[…], "6":[…], "3":[…], "2":[…] }, new:[…], pause:[…] } | null }
- *     오픈채팅방 「꼬리물기」 명단 — 누적 장부에서 옮긴 등급별 명단. 공개 응답에는 절대 넣지 않고
- *     관리자 열쇠를 확인한 뒤에만 돌려준다. 저장소: Vercel Blob 비공개 challenge/tail-roster.json.
+ *   GET    /api/challenge?admin=1&people=1   (관리자)
+ *     → { ok:true, month, savedAt, hall:[…], hallAlias:[[…]], teatimeCount,
+ *          people:[{ key, name, nickname, total, totalFrom, lastMonth, join, months, doneMonths,
+ *                    applied, app:{kind,depositChecked,chartChecked,teatime,round} }] }
+ *     오픈채팅방 「꼬리물기」 명단 — 이제 장부가 아니라 허브 신청 기록만으로 만든다.
+ *     누적 완주 = 신청서 이름의 「닉네임(N회)」 값을 시작점으로, 그 뒤(그 달 포함) 허브에
+ *     검산도표 완료로 남은 달마다 +1. 관리자가 손으로 고친 값(manualTotal·manualJoin)이 우선.
+ *     공개 응답에는 절대 넣지 않고 관리자 열쇠를 확인한 뒤에만 돌려준다.
+ *     저장소: Vercel Blob 비공개 challenge/tail-people.json.
+ *
+ *   PUT    /api/challenge?people=1    (관리자)
+ *     { people:[{ key, total?, join? }] }  → { ok:true, … }   (누적·참여여부 손수정, total/join 이 null 이면 자동으로)
+ *
+ *   GET    /api/challenge?admin=1&roster=1   (관리자)  ← 옛 장부 명단. 지금 화면은 쓰지 않는다.
+ *     → { ok:true, roster:{ … } | null }   저장소: challenge/tail-roster.json.
+ *     MYBOX 장부(xlsx)를 옮긴 명단으로, 2026-12-12 사용자 정정 뒤로는 꼬리물기에 쓰지 않는다.
+ *     work/tail_roster_sync.py 로 다시 채울 수 있어 지우지 않고 남겨 둔다.
  *
  *   PUT    /api/challenge?roster=1    (관리자)
- *     { roster:{…} }  → { ok:true, roster:{…} }
- *     장부(xlsx)를 새로 옮겼을 때 명단을 갈아 끼운다. 관리자 열쇠가 없으면 403.
+ *     { roster:{…} }  → { ok:true, roster:{…} }   (옛 장부 명단 갈아 끼우기)
  *
  *   GET    /api/challenge?admin=1    (관리자: 헤더 x-admin-token 또는 ?token=)
  *     → { ok:true, month?, counts, sums:{ overall:{count,fee,feePaid}, byMonth:{…} }, months:[…], items:[…] }
@@ -57,6 +68,7 @@ import { handlePreflight, sendJson, fetchJson } from "./http.js";
 
 const STORE_PATH = "challenge/applications.json";
 const ROSTER_PATH = "challenge/tail-roster.json";
+const PEOPLE_PATH = "challenge/tail-people.json";
 const STORE_VERSION = 1;
 const MAX_KEEP = 20000;   /* 사실상 영구 보관 — 넘어가면 오래된 것부터 정리(100건/월이면 16년분) */
 
@@ -431,6 +443,216 @@ async function writeRoster(roster) {
   });
 }
 
+/* ---------- 꼬리물기 누적 장부 (challenge/tail-people.json) ----------
+   사람별 { 닉네임, 누적, 마지막 신청월, 참여여부 } + 관리자가 손으로 고친 값.
+   2026-12-12 사용자 정정: 장부(xlsx) 명단은 쓰지 않고, 허브 신청 기록만으로 누적을 쌓는다.
+     누적 = 신청서 이름에 적힌 「닉네임(N회)」의 N 을 시작점으로,
+            그 신청 달(포함)부터 허브에 검산도표 완료로 남은 달마다 +1. */
+
+async function readPeopleStore() {
+  try {
+    const result = await get(PEOPLE_PATH, { access: "private", useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const data = JSON.parse(await new Response(result.stream).text());
+    if (!data || typeof data !== "object" || !data.people || typeof data.people !== "object") return null;
+    return data;
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    console.error("[challenge] people read failed:", err && err.name + ": " + err.message);
+    return null;
+  }
+}
+
+async function writePeopleStore(data) {
+  return put(PEOPLE_PATH, JSON.stringify(data), {
+    access: "private",
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: "application/json",
+    cacheControlMaxAge: 0
+  });
+}
+
+/* 이름에서 「(18회)」만 떼어 낸 표기 — 「하니카(정기철)」 같은 별명 괄호는 남긴다. */
+function tailNickOf(name) {
+  return cleanText(
+    String(name == null ? "" : name)
+      .replace(/[\(\uFF08]\s*\d{1,3}\s*회\s*[\)\uFF09]/g, "")
+      .replace(/\s*\d{1,3}\s*회\s*$/, "")
+      .replace(/\s+/g, " "),
+    MAX_NAME
+  );
+}
+
+/* 신청서 이름에 적힌 누적 완주 횟수 — 「정기철(18회)」 → 18, 안 적었으면 null. */
+function tailCountOf(name) {
+  const s = String(name == null ? "" : name).replace(/[\uFF10-\uFF19]/g, function (d) {
+    return String.fromCharCode(d.charCodeAt(0) - 0xfee0);
+  });
+  const m = s.match(/[\(\uFF08]\s*(\d{1,3})\s*회\s*[\)\uFF09]/) || s.match(/(\d{1,3})\s*회/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 0 && n <= 999 ? n : null;
+}
+
+/* 신청 기록만으로 사람별 누적을 계산한다. TEATIME(티타임만)은 챌린지 신청이 아니라 뺀다. */
+function tailPeopleOf(items, store, month) {
+  const groups = new Map();
+  for (const c of items) {
+    if (!c || !c.name || c.kind === "teatime") continue;
+    const digits = String(c.phone || "").replace(/[^\d]/g, "");
+    const key = digits || "n:" + normNick(c.name);
+    if (!key || key === "n:") continue;
+    const list = groups.get(key) || [];
+    list.push(c);
+    groups.set(key, list);
+  }
+
+  const saved = (store && store.people) || {};
+  const out = [];
+  for (const [key, list] of groups) {
+    list.sort(function (a, b) {
+      return String(a.month || "").localeCompare(String(b.month || "")) ||
+        String(a.createdAt || "").localeCompare(String(b.createdAt || ""));
+    });
+    const doneMonths = [];
+    for (const c of list) {
+      if (c.chartChecked && c.month && doneMonths.indexOf(c.month) < 0) doneMonths.push(c.month);
+    }
+    const months = [];
+    for (const c of list) if (c.month && months.indexOf(c.month) < 0) months.push(c.month);
+    const last = list[list.length - 1];
+    const curApp = list.filter(function (c) { return c.month === month; }).pop() || null;
+
+    /* 신청서에 적힌 마지막 누적값 — 그 달부터의 완주를 더한다. */
+    let anchor = null;
+    for (const c of list) {
+      const n = tailCountOf(c.name);
+      if (n != null) anchor = { n: n, month: c.month || "" };
+    }
+    const p = saved[key] || {};
+    let total = null, totalFrom = "none";
+    if (p.manualTotal != null && Number.isFinite(Number(p.manualTotal))) {
+      total = Number(p.manualTotal);
+      const mm = String(p.manualMonth || "");
+      for (const m of doneMonths) if (!mm || m > mm) total += 1;
+      totalFrom = "manual";
+    } else if (anchor) {
+      total = anchor.n;
+      for (const m of doneMonths) if (!anchor.month || m >= anchor.month) total += 1;
+      totalFrom = "form";
+    }
+
+    let join = "";
+    if (p.manualJoin === "참여" || p.manualJoin === "불참") join = p.manualJoin;
+    else if (curApp) join = curApp.teatime ? "참여" : "불참";
+    else join = last.teatime ? "참여" : "불참";
+
+    out.push({
+      key: key,
+      name: cleanText(last.name, MAX_NAME),
+      nickname: tailNickOf(last.name) || cleanText(last.name, MAX_NAME),
+      total: total,
+      totalFrom: totalFrom,
+      manualTotal: p.manualTotal != null ? Number(p.manualTotal) : null,
+      manualMonth: p.manualMonth || "",
+      manualJoin: p.manualJoin === "참여" || p.manualJoin === "불참" ? p.manualJoin : "",
+      join: join,
+      months: months,
+      doneMonths: doneMonths,
+      lastMonth: last.month || "",
+      applied: !!curApp,
+      app: curApp
+        ? {
+            kind: curApp.kind,
+            round: curApp.round || "",
+            depositChecked: !!curApp.depositChecked,
+            chartChecked: !!curApp.chartChecked,
+            teatime: !!curApp.teatime
+          }
+        : null
+    });
+  }
+  out.sort(function (a, b) {
+    return (b.total == null ? -1 : b.total) - (a.total == null ? -1 : a.total) ||
+      String(a.nickname).localeCompare(String(b.nickname), "ko");
+  });
+  return out;
+}
+
+/* 화면이 읽을 응답 — 명예의 전당 이름은 공개 코드에 굽지 않고 비공개 Blob 에서만 준다.
+   처음 한 번은 옛 장부 파일(tail-roster.json)의 hall·hallAlias 를 옮겨 온다. */
+async function peoplePayload(store, items, month) {
+  let hall = (store && store.hall) || null;
+  let hallAlias = (store && store.hallAlias) || null;
+  if (!Array.isArray(hall) || !hall.length) {
+    const old = await readRoster();
+    if (old && Array.isArray(old.hall) && old.hall.length) {
+      hall = old.hall;
+      hallAlias = Array.isArray(old.hallAlias) ? old.hallAlias : [];
+    } else {
+      hall = [];
+      hallAlias = [];
+    }
+  }
+  const people = tailPeopleOf(items, store, month);
+  const snapshot = {};
+  for (const p of people) {
+    snapshot[p.key] = {
+      nickname: p.nickname,
+      total: p.total,
+      lastMonth: p.lastMonth,
+      join: p.join,
+      months: p.months,
+      doneMonths: p.doneMonths,
+      manualTotal: p.manualTotal,
+      manualMonth: p.manualMonth || "",
+      manualJoin: p.manualJoin,
+      updatedAt: new Date().toISOString()
+    };
+  }
+  const next = {
+    v: 1,
+    savedAt: new Date().toISOString(),
+    month: month,
+    hall: hall,
+    hallAlias: hallAlias,
+    people: snapshot
+  };
+  const before = store ? JSON.stringify({ hall: store.hall, hallAlias: store.hallAlias, people: store.people }) : "";
+  const after = JSON.stringify({ hall: next.hall, hallAlias: next.hallAlias, people: next.people });
+  let saved = true;
+  if (before !== after) {
+    try {
+      await writePeopleStore(next);
+    } catch (err) {
+      saved = false;
+      console.error("[challenge] people write failed:", err && err.name + ": " + err.message);
+    }
+  }
+  const teatimeCount = items.filter(function (c) {
+    return c.month === month && c.kind === "teatime";
+  }).length;
+  return {
+    ok: true,
+    month: month,
+    savedAt: next.savedAt,
+    saved: saved,
+    hall: next.hall,
+    hallAlias: next.hallAlias,
+    teatimeCount: teatimeCount,
+    people: people
+  };
+}
+
+function adminOnly(req, res) {
+  return sendJson(req, res, 403, {
+    ok: false,
+    code: "ADMIN_ONLY",
+    message: "관리자만 꼬리물기 명단을 볼 수 있습니다."
+  });
+}
+
 function adminToken() {
   return String(process.env.SUPPORT_ADMIN_TOKEN || "zlbu").trim();
 }
@@ -775,6 +997,20 @@ export async function challengeHandler(req, res) {
 
   /* ---------- 조회 (공개 집계 / 관리자 목록 / 꼬리물기 명단) ---------- */
   if (req.method === "GET") {
+    /* 꼬리물기 누적 명단 — 관리자만. 허브 신청 기록으로 만든 사람별 누적·참여여부. */
+    if (url.searchParams.get("people")) {
+      if (!tokenOk(req, null)) return adminOnly(req, res);
+      const monthParam = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(url.searchParams.get("month") || ""))
+        ? String(url.searchParams.get("month"))
+        : kstMonth(new Date());
+      const store = await readStore();
+      if (!store.ok) {
+        return sendJson(req, res, 503, { ok: false, code: "STORE_UNAVAILABLE", message: "신청서 저장소에 잠시 연결하지 못했습니다." });
+      }
+      const saved = await readPeopleStore();
+      const payload = await peoplePayload(saved, store.items, monthParam);
+      return sendJson(req, res, 200, payload);
+    }
     /* 꼬리물기 명단 — 관리자만. 이름이 들어 있어 공개 집계에는 절대 섞지 않는다. */
     if (url.searchParams.get("roster")) {
       if (!tokenOk(req, null)) {
@@ -902,6 +1138,53 @@ export async function challengeHandler(req, res) {
     }
     if (!tokenOk(req, body)) {
       return sendJson(req, res, 403, { ok: false, code: "ADMIN_ONLY", message: "관리자만 고칠 수 있습니다." });
+    }
+
+    /* 꼬리물기 누적 — 관리자가 누적·참여여부를 손으로 고친다. total·join 이 null/빈 값이면 자동으로 돌린다. */
+    if (url.searchParams.get("people")) {
+      const rows = Array.isArray(body.people) ? body.people : null;
+      if (!rows) {
+        return sendJson(req, res, 400, { ok: false, code: "PEOPLE_REQUIRED", message: "고칠 사람 목록이 없습니다." });
+      }
+      if (rows.length > 500) {
+        return sendJson(req, res, 413, { ok: false, code: "PEOPLE_TOO_MANY", message: "한 번에 고칠 수 있는 인원을 넘었습니다." });
+      }
+      const store = await readStore();
+      if (!store.ok) {
+        return sendJson(req, res, 503, { ok: false, code: "STORE_UNAVAILABLE", message: "신청서 저장소에 잠시 연결하지 못했습니다." });
+      }
+      const saved = (await readPeopleStore()) || { v: 1, people: {} };
+      if (!saved.people || typeof saved.people !== "object") saved.people = {};
+      const nowMonth = kstMonth(new Date());
+      for (const row of rows) {
+        const key = String((row && row.key) || "").trim();
+        if (!key) continue;
+        const p = saved.people[key] || {};
+        if (Object.prototype.hasOwnProperty.call(row, "total")) {
+          const raw = row.total;
+          const n = raw === null || raw === "" || typeof raw === "undefined" ? null : Number(raw);
+          if (n == null || !Number.isFinite(n) || n < 0 || n > 999) {
+            p.manualTotal = null;
+            p.manualMonth = "";
+          } else {
+            p.manualTotal = Math.round(n);
+            p.manualMonth = nowMonth;
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(row, "join")) {
+          p.manualJoin = row.join === "참여" || row.join === "불참" ? row.join : "";
+        }
+        p.updatedAt = new Date().toISOString();
+        saved.people[key] = p;
+      }
+      try {
+        await writePeopleStore(saved);
+      } catch (err) {
+        console.error("[challenge] people write failed:", err && err.name + ": " + err.message);
+        return sendJson(req, res, 502, { ok: false, code: "SAVE_FAILED", message: "누적을 저장하지 못했습니다." });
+      }
+      const payload = await peoplePayload(saved, store.items, nowMonth);
+      return sendJson(req, res, 200, payload);
     }
 
     /* 꼬리물기 명단 갈아 끼우기 — 장부에서 새로 옮긴 명단을 넣는다. */
