@@ -8,6 +8,10 @@ const ENDPOINTS = {
   classic: "https://apis.data.go.kr/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade"
 };
 
+/* 아파트 전월세 실거래 — 같은 포털 인증키로 부르는 별도 오픈API.
+   활용신청이 안 된 키는 SERVICE_KEY_IS_NOT_REGISTERED 로 떨어진다(매매는 그대로 동작). */
+const RENT_ENDPOINT = "https://apis.data.go.kr/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent";
+
 const memo = new Map();
 const MEMO_TTL_MS = 1000 * 60 * 30;
 
@@ -57,6 +61,30 @@ function normalizeItem(item, lawdCd, ym) {
     canceled: Boolean(String(item.cdealType || "").trim()),
     canceledDay: String(item.cdealDay || "").trim(),
     rgstDate: String(item.rgstDate || "").trim()
+  };
+}
+
+/** 전월세 응답 항목을 표준 형태로 정리한다. 보증금·월세는 만원 단위 그대로 둔다. */
+function normalizeRentItem(item, lawdCd, ym) {
+  const area = Number(String(item.excluUseAr || "").replace(/[^0-9.]/g, ""));
+  const bonbun = String(item.bonbun ?? "").replace(/^0+/, "");
+  const bubun = String(item.bubun ?? "").replace(/^0+/, "");
+  return {
+    lawdCd,
+    ym,
+    aptDong: String(item.aptDong || "").trim(),
+    aptNm: String(item.aptNm || "").trim(),
+    umdNm: String(item.umdNm || "").trim(),
+    jibun: bonbun ? `${bonbun}${bubun ? `-${bubun}` : ""}` : String(item.jibun || "").trim(),
+    area: Number.isFinite(area) ? area : null,
+    floor: Number(item.floor) || null,
+    deposit: parseWon(item.deposit),
+    monthly: parseWon(item.monthlyRent),
+    contractType: String(item.contractType || "").trim(),
+    year: Number(item.dealYear) || null,
+    month: Number(item.dealMonth) || null,
+    day: Number(item.dealDay) || null,
+    canceled: Boolean(String(item.cdealType || "").trim())
   };
 }
 
@@ -116,6 +144,95 @@ export async function fetchMonth(lawdCd, ym, { endpoint = "dev" } = {}) {
   // 성공 응답만 캐시한다. 실패를 캐시하면 워크 인스턴스가 30분간 빈 값을 돌려준다.
   if (result.ok) memo.set(memoKey, { at: Date.now(), value: result });
   return result;
+}
+
+/** 한 달치 전월세 실거래 */
+export async function fetchRentMonth(lawdCd, ym) {
+  const key = serviceKey();
+  if (!key) {
+    return { ok: false, code: "NO_KEY", items: [], message: "DATA_GO_KR_SERVICE_KEY 미설정" };
+  }
+  const memoKey = `rent:${lawdCd}:${ym}`;
+  const hit = memo.get(memoKey);
+  if (hit && Date.now() - hit.at < MEMO_TTL_MS) return hit.value;
+
+  const url = `${RENT_ENDPOINT}?serviceKey=${keyParam(key)}&LAWD_CD=${lawdCd}&DEAL_YMD=${ym}&numOfRows=1000&pageNo=1&_type=json`;
+
+  let result;
+  try {
+    const res = await fetchText(url, { headers: { Accept: "application/json" } }, 15000);
+    if (res.status === 403 || res.text.includes("SERVICE_KEY_IS_NOT_REGISTERED")) {
+      result = {
+        ok: false,
+        code: "KEY_REJECTED",
+        items: [],
+        message: "전월세 실거래 활용신청이 승인되지 않은 키입니다"
+      };
+    } else {
+      let json = null;
+      try {
+        json = JSON.parse(res.text);
+      } catch {
+        json = null;
+      }
+      if (!json) {
+        const msg = (res.text.match(/<returnAuthMsg>([^<]*)</) || [])[1] || res.text.slice(0, 200);
+        result = { ok: false, code: "XML_RESPONSE", items: [], message: msg };
+      } else {
+        const code = json?.response?.header?.resultCode;
+        if (code && !["00", "000", "0000"].includes(String(code))) {
+          result = {
+            ok: false,
+            code: "API_ERROR",
+            items: [],
+            message: json?.response?.header?.resultMsg || `resultCode ${code}`
+          };
+        } else {
+          const raw = json?.response?.body?.items?.item;
+          const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+          result = { ok: true, code: "OK", items: list.map((it) => normalizeRentItem(it, lawdCd, ym)) };
+        }
+      }
+    }
+  } catch (err) {
+    result = { ok: false, code: "NETWORK", items: [], message: String(err && err.message ? err.message : err) };
+  }
+
+  if (result.ok) memo.set(memoKey, { at: Date.now(), value: result });
+  return result;
+}
+
+/** 여러 달치 전월세를 합친다. */
+export async function fetchRents(lawdCds, months, concurrency = 4) {
+  const jobs = [];
+  for (const lawdCd of lawdCds) {
+    for (const ym of months) jobs.push({ lawdCd, ym });
+  }
+  const run = async ({ lawdCd, ym }, index) => {
+    if (index) await new Promise((res) => setTimeout(res, Math.min(index * 80, 1200)));
+    let r = await fetchRentMonth(lawdCd, ym);
+    if (!r.ok && ["NETWORK", "XML_RESPONSE", "API_ERROR"].includes(r.code)) {
+      await new Promise((res) => setTimeout(res, 600));
+      memo.delete(`rent:${lawdCd}:${ym}`);
+      r = await fetchRentMonth(lawdCd, ym);
+    }
+    return { ...r, lawdCd, ym };
+  };
+  const results = await mapLimit(jobs, concurrency, run);
+  const items = [];
+  const errors = [];
+  for (const r of results) {
+    if (!r) continue;
+    if (r.error) {
+      errors.push({ code: "JOB_ERROR", message: r.error });
+      continue;
+    }
+    if (r.ok) items.push(...r.items);
+    else if (r.code && r.code !== "NO_KEY") {
+      errors.push({ code: r.code, message: r.message, lawdCd: r.lawdCd, ym: r.ym });
+    }
+  }
+  return { ok: !errors.length || items.length > 0, items, errors, requested: jobs.length };
 }
 
 /**

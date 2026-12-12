@@ -7,6 +7,7 @@
 
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import { analyze } from "./_lib/analyze.js";
+import { track } from "./_lib/track.js";
 import { normalizeCaseNo } from "./_lib/case.js";
 import { searchOnbid, gongmaeReport, onbidProbe, looksLikeCltrMngNo } from "./_lib/onbid.js";
 
@@ -27,6 +28,39 @@ export default async function handler(req, res) {
   const kind = String(params.kind || params.mode || "").trim().toLowerCase();
   if (kind === "gongmae" || kind === "onbid" || params.onbid === "1") {
     return handleGongmae(req, res, params);
+  }
+
+  /* ---------------- 낙찰 후 물건 추적 (국토부 매매·전월세) ----------------
+     검산도표가 낙찰/매각 뒤 같은 단지·평형·층의 매매와 전월세 계약을 다시 받아 갑니다.
+     kind=track&caseNo=2025타경57285&court=…&itemNo=1&after=2026-11-03&price=3200 */
+  if (kind === "track") {
+    const raw = String(params.caseNo || params.case || "").trim();
+    const cn = raw ? normalizeCaseNo(raw) : "";
+    if (!cn) {
+      return sendJson(req, res, 400, {
+        ok: false,
+        code: "CASE_NO_INVALID",
+        message: "타경번호 형식을 확인해 주세요. 예: 2025타경57285"
+      });
+    }
+    try {
+      const result = await track({
+        caseNo: cn,
+        court: String(params.court || "").trim(),
+        itemNo: params.itemNo || params.objNo || params.item || "",
+        after: params.after || params.from || "",
+        months: params.months || "",
+        price: params.price || params.actual || ""
+      });
+      const solid = result?.item && (result.sales?.length || result.recent?.length);
+      return sendJson(req, res, 200, result, solid ? 60 * 60 * 3 : 60 * 10);
+    } catch (err) {
+      return sendJson(req, res, 500, {
+        ok: false,
+        code: "INTERNAL",
+        message: String(err && err.message ? err.message : err)
+      });
+    }
   }
 
   const caseNoRaw = String(params.caseNo || params.case || "").trim();

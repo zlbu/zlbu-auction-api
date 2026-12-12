@@ -19,6 +19,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `GET /api/analyze?kind=gongmae&probe=1` | 온비드 연동 점검(키·목록·상세 상태, 비밀값 없음) |
 | `GET /api/property?q=2025타경6271&court=부산지법 동부지원` | 대출상담 서식용 기본 부동산 표시(면적·준공·세대수) + 최근 3개월 실거래 + KB시세 |
 | `GET /api/property?q=남양주시 호평동 호평파라곤` | 주소/단지명으로 위와 같은 조회 |
+| `GET /api/analyze?kind=track&caseNo=2025타경57285&court=…&after=2026-11-03&price=3200` | **낙찰 후 물건 추적** — 같은 단지·평형·층의 국토부 매매·전월세 실거래(검산도표가 사용) |
 | `GET /api/trades?lawdCd=26350&ym=202611` | 실거래가 원본 확인용 |
 | `GET /api/probe?caseNo=...&court=...` | 외부 연동 진단(공공데이터 키·대법원 접속) — Hobby 함수 12개 제한 때문에 `/api/trades?probe=1` 로 rewrite 되어 같은 함수가 처리 |
 | `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
