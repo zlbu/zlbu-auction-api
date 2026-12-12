@@ -2,9 +2,11 @@
  *
  *   POST   /api/challenge
  *     { kind, round?, name, phone, teatime?, finisher?, memo?, month?, hp? }
- *     → 201 { ok:true, id, month, application:{…}, counts }
+ *     → 201 { ok:true, id, month, tailText, application:{…}, counts }
  *     서버가 id · month(한국 시간 기준 이번 달) · createdAt · fee(금액) · depositChecked:false
  *     · chartChecked:false 를 붙인다. hp(허니팟)가 채워졌거나 같은 IP 가 연달아 보내면 저장하지 않는다.
+ *     tailText = 방금 신청한 사람까지 넣은 이번 달 꼬리물기 글(오픈채팅방에 붙여넣는 양식 그대로).
+ *       닉네임(누적회)·입완/입금/신청·참여/불참만 넣고 연락처·입금액은 넣지 않는다.
  *
  *   GET    /api/challenge            (공개)
  *     → { ok:true, month, counts:{ total, continue, newRetry, pause, teatime, deposit, chart }, updatedAt }
@@ -580,21 +582,139 @@ function tailPeopleOf(items, store, month) {
   return out;
 }
 
-/* 화면이 읽을 응답 — 명예의 전당 이름은 공개 코드에 굽지 않고 비공개 Blob 에서만 준다.
+/* 명예의 전당 이름 — 공개 코드에 굽지 않고 비공개 Blob 에서만 쓴다.
    처음 한 번은 옛 장부 파일(tail-roster.json)의 hall·hallAlias 를 옮겨 온다. */
-async function peoplePayload(store, items, month) {
-  let hall = (store && store.hall) || null;
-  let hallAlias = (store && store.hallAlias) || null;
-  if (!Array.isArray(hall) || !hall.length) {
-    const old = await readRoster();
-    if (old && Array.isArray(old.hall) && old.hall.length) {
-      hall = old.hall;
-      hallAlias = Array.isArray(old.hallAlias) ? old.hallAlias : [];
-    } else {
-      hall = [];
-      hallAlias = [];
-    }
+async function hallOf(store) {
+  if (store && Array.isArray(store.hall) && store.hall.length) {
+    return { hall: store.hall, hallAlias: Array.isArray(store.hallAlias) ? store.hallAlias : [] };
   }
+  const old = await readRoster();
+  if (old && Array.isArray(old.hall) && old.hall.length) {
+    return { hall: old.hall, hallAlias: Array.isArray(old.hallAlias) ? old.hallAlias : [] };
+  }
+  return { hall: [], hallAlias: [] };
+}
+
+/* ---------- 이번 달 꼬리물기 문구 ----------
+   카톡 오픈채팅방에 그대로 붙여 넣는 글. 신청 직후(POST) 서버가 만들어 함께 내려준다.
+   넣는 것: 닉네임(누적회) · 입완/입금/신청 · 참여/불참 · 명예의 전당 이름 — 꼬리물기 양식에 그대로 나가는 값만.
+   넣지 않는 것: 연락처 · 입금액 · 메모 같은 개인 정보. 화면(challenge.html)의 buildTailText 와 같은 양식이다. */
+const TAIL_ORDER = ["24", "20", "12", "6", "3", "2"];
+const TAIL_LABEL = { "24": "24회 이상", "20": "20회 이상", "12": "12회 이상", "6": "6회 이상", "3": "3~5회", "2": "2~3회" };
+const TAIL_SLOTS = { "24": 2, "20": 3, "12": 2, "6": 4, "3": 1, "2": 3 };   /* 그가 쓴 양식의 빈 번호 칸 수 */
+const TAIL_NEW_SLOTS = 1;
+const TAIL_PAUSE_SLOTS = 1;
+
+/* 1회차 = 2024년 6월 → 2026년 12월 = 31회차 */
+function tailRoundOf(month) {
+  return (Number(String(month).slice(0, 4)) - 2024) * 12 + Number(String(month).slice(5, 7)) - 6 + 1;
+}
+function tailMonthWord(month) { return Number(String(month).slice(5, 7)) + "월"; }
+
+/* 누적 완주 → 등급 칸. 3회는 3~5회, 2회 이하는 2~3회 칸. */
+function tailBandOf(n) {
+  if (n == null || !Number.isFinite(Number(n))) return null;
+  const v = Number(n);
+  if (v >= 24) return "24";
+  if (v >= 20) return "20";
+  if (v >= 12) return "12";
+  if (v >= 6) return "6";
+  if (v >= 3) return "3";
+  return "2";
+}
+
+function tailFlatHall(hall, hallAlias) {
+  const flat = [];
+  for (const h of hall || []) flat.push(h);
+  for (const a of hallAlias || []) for (const h of a || []) flat.push(h);
+  return flat;
+}
+
+function tailIsHall(name, flat) {
+  const x = String(name == null ? "" : name).replace(/\s+/g, "").toLowerCase();
+  if (!x) return false;
+  for (const h of flat) {
+    const y = String(h == null ? "" : h).replace(/\s+/g, "").toLowerCase();
+    if (y.length >= 2 && (x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0)) return true;
+  }
+  return false;
+}
+
+function tailNameOf(p) {
+  return p.nickname + "(" + (p.total == null ? "신규" : p.total + "회") + ")";
+}
+function tailStatusOf(p) {
+  const a = p.app;
+  if (!a) return "신청";
+  if (a.depositChecked && a.chartChecked) return "입완";
+  if (a.depositChecked) return "입금";
+  return "신청";
+}
+function tailJoinOf(p) { return (p.join === "불참" || p.join === "참여") ? p.join : "참여"; }
+
+/* 사람 목록 + 명예의 전당 → 꼬리물기 글. 이번 달 신청자(applied)만 넣는다. */
+function buildTailText(people, hall, hallAlias, month) {
+  const cur = month || kstMonth();
+  const prev = prevMonth(cur);
+  const flatHall = tailFlatHall(hall, hallAlias);
+  const g = { "24": [], "20": [], "12": [], "6": [], "3": [], "2": [], "new": [], "pause": [], hall: [], noCount: [], teatime: 0 };
+  for (const p of people || []) {
+    if (!p || !p.applied) continue;
+    const kind = (p.app && p.app.kind) || "continue";
+    if (kind === "pause") { g.pause.push(p); continue; }
+    if (kind === "teatime") { g.teatime += 1; continue; }
+    if (tailIsHall(p.nickname, flatHall) || tailIsHall(p.name, flatHall)) { g.hall.push(p); continue; }
+    if (kind === "new") { g.new.push(p); continue; }
+    const b = tailBandOf(p.total);
+    if (!b) { g.new.push(p); g.noCount.push(p.nickname); continue; }
+    g[b].push(p);
+  }
+
+  const out = [];
+  out.push(tailMonthWord(prev) + " " + tailRoundOf(prev) + "회 완주 검산");
+  out.push(tailMonthWord(cur) + " " + tailRoundOf(cur) + "회 신청 꼬리물기");
+  out.push("");
+  out.push("명예의 전당");
+  out.push((hall || []).join(" "));
+  out.push("");
+
+  for (const key of TAIL_ORDER) {
+    out.push(TAIL_LABEL[key]);
+    let n = 1;
+    for (const p of g[key]) out.push(n++ + ". " + tailNameOf(p) + " " + tailStatusOf(p) + " " + tailJoinOf(p));
+    while (n <= (TAIL_SLOTS[key] || 1)) out.push(n++ + ". ");
+    out.push("");
+  }
+
+  /* 신규 · 재도전 — 신규 신청과, 횟수를 안 적어 등급을 못 정한 지속 신청 */
+  out.push("신규 재도전 신청");
+  let nNew = 1;
+  for (const p of g.new) out.push(nNew++ + ". " + tailNameOf(p) + " " + tailStatusOf(p) + " " + tailJoinOf(p));
+  while (nNew <= TAIL_NEW_SLOTS) out.push(nNew++ + ". ");
+  out.push("");
+
+  /* 완주자 중단 · 환급 신청 */
+  out.push("완주자 중단환급신청");
+  let nPause = 1;
+  for (const p of g.pause) out.push(nPause++ + ". " + tailNameOf(p) + " 완주 후 중단");
+  while (nPause <= TAIL_PAUSE_SLOTS) out.push(nPause++ + ". ");
+
+  while (out.length && out[out.length - 1] === "") out.pop();
+  return out.join("\n");
+}
+
+/* 이번 달 꼬리물기 글 — 저장된 명단(비공개 Blob)의 손수정 값까지 반영해 만든다.
+   실패해도 신청 접수는 그대로 두려고 빈 문자열로 돌려준다(화면은 오픈채팅방만 연다). */
+async function tailTextFor(items, month) {
+  const store = await readPeopleStore();
+  const { hall, hallAlias } = await hallOf(store);
+  const people = tailPeopleOf(items, store, month);
+  return buildTailText(people, hall, hallAlias, month);
+}
+
+/* 화면이 읽을 응답 — 명예의 전당 이름은 공개 코드에 굽지 않고 비공개 Blob 에서만 준다. */
+async function peoplePayload(store, items, month) {
+  const { hall, hallAlias } = await hallOf(store);
   const people = tailPeopleOf(items, store, month);
   const snapshot = {};
   for (const p of people) {
@@ -985,10 +1105,21 @@ export async function challengeHandler(req, res) {
       for (const [k, v] of lastByIp) if (now - v.at > 86400000) lastByIp.delete(k);
     }
 
+    /* 방금 신청한 사람까지 넣은 이번 달 꼬리물기 글 — 화면의 「채팅방 꼬리물기」 버튼이 그대로 공유한다.
+       연락처·입금액은 넣지 않는다. 만들지 못해도 접수 응답은 그대로 보낸다(빈 문자열). */
+    let tailText = "";
+    try {
+      tailText = await tailTextFor(items, month);
+    } catch (err) {
+      tailText = "";
+      console.error("[challenge] tail text failed:", err && err.name + ": " + err.message);
+    }
+
     return sendJson(req, res, 201, {
       ok: true,
       id: item.id,
       month,
+      tailText,
       application: adminView(item),
       counts: countsOf(items, month)
     });
