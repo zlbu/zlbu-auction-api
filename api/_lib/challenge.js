@@ -88,6 +88,7 @@ const CAFE_MAX_PAGES = 25;
 const CAFE_BUDGET_MS = 12000;
 const CAFE_PER_PAGE = 50;
 const PASS_POSTS = 15;
+const PASS_DAY = 20;   /* 완주 기준: 매달 1~20일 안에 쓴 글 15건 이상 + 검산도표 */
 const cafeCache = new Map();
 
 /* 서버 인스턴스마다 하나 — 같은 사람이 연달아 넣는 것만 막는 정도로 쓴다. */
@@ -158,6 +159,17 @@ function monthRange(month) {
   };
 }
 
+/* 카페 닉네임 정규화 — 챌린저들이 「정기철(18회)」처럼 회차를 붙여 쓰므로 괄호를 떼고 끝의 공백도 지운다. */
+function normNick(value) {
+  return String(value == null ? "" : value)
+    .replace(/[\uFF08\uFF09]/g, "")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\s+/g, "")
+    .trim()
+    .toLowerCase();
+}
+
 /* 카페 게시판 하나를 월 단위로 훒어 작성자별 글 수를 센다(닉네임만 쓰고 명단은 내보내지 않는다). */
 async function scanCafeMenu(menuId, month) {
   const key = menuId + ":" + month;
@@ -166,6 +178,9 @@ async function scanCafeMenu(menuId, month) {
 
   const { start, end } = monthRange(month);
   const byNick = Object.create(null);
+  const byNickEarly = Object.create(null);   /* 1~20일 안에 쓴 글 — 일반 완주 기준 */
+  const byNickNorm = Object.create(null);
+  const byNickEarlyNorm = Object.create(null);
   const deadline = Date.now() + CAFE_BUDGET_MS;
   let pages = 0, seen = 0, partial = false, failed = null;
 
@@ -199,12 +214,20 @@ async function scanCafeMenu(menuId, month) {
       if (t < start) { older = true; continue; }
       if (t >= end) continue;
       const nick = String(a.writerNickname || "").trim();
-      if (nick) byNick[nick] = (byNick[nick] || 0) + 1;
+      if (!nick) continue;
+      byNick[nick] = (byNick[nick] || 0) + 1;
+      const nk = normNick(nick);
+      if (nk) byNickNorm[nk] = (byNickNorm[nk] || 0) + 1;
+      const dayOfMonth = new Date(t + 9 * 3600 * 1000).getUTCDate();
+      if (dayOfMonth <= PASS_DAY) {
+        byNickEarly[nick] = (byNickEarly[nick] || 0) + 1;
+        if (nk) byNickEarlyNorm[nk] = (byNickEarlyNorm[nk] || 0) + 1;
+      }
     }
     if (older || !hasNext) break;
   }
 
-  const value = { at: Date.now(), month, menuId, byNick, pages, seen, partial, failed };
+  const value = { at: Date.now(), month, menuId, byNick, byNickEarly, byNickNorm, byNickEarlyNorm, pages, seen, partial, failed };
   cafeCache.set(key, value);
   return value;
 }
@@ -220,25 +243,56 @@ function targetMonths(now) {
 /* 요청한 닉네임 하나만 본다 — 남의 글 수·명단은 돌려주지 않는다. */
 async function checkNickname(nickname, months) {
   const nick = String(nickname || "").trim();
+  const jobs = [];
+  for (const m of months) jobs.push(scanCafeMenu(CAFE_MENU_POSTS, m), scanCafeMenu(CAFE_MENU_CHART, m));
+  const scanned = await Promise.all(jobs);
   const results = [];
-  for (const m of months) {
-    const posts = await scanCafeMenu(CAFE_MENU_POSTS, m);
-    const chart = await scanCafeMenu(CAFE_MENU_CHART, m);
-    const postCount = posts.byNick[nick] || 0;
-    const chartCount = chart.byNick[nick] || 0;
-    const verdict = postCount >= PASS_POSTS && chartCount > 0 ? "done" : (postCount > 0 || chartCount > 0 ? "progress" : "none");
+  const key = normNick(nick);
+  for (let i = 0; i < months.length; i++) {
+    const m = months[i];
+    const posts = scanned[i * 2] || { byNick: {}, byNickNorm: {}, byNickEarlyNorm: {} };
+    const chart = scanned[i * 2 + 1] || { byNick: {}, byNickNorm: {} };
+
+    /* 카페에 「정기철(12회)」처럼 적혀 있어도 같은 사람으로 센다. */
+    let postAll = (posts.byNickNorm && posts.byNickNorm[key]) || 0;
+    let postCount = (posts.byNickEarlyNorm && posts.byNickEarlyNorm[key]) || 0;
+    let chartCount = (chart.byNickNorm && chart.byNickNorm[key]) || 0;
+    let matched = postAll || postCount || chartCount ? "exact" : "none";
+
+    /* 괄호를 떼도 다를 때(예: 「박채심 엘리」) — 앞부분이 똑같은 사람이 하나뿐일 때만 인정 */
+    if (matched === "none" && key && posts.byNickNorm) {
+      const cands = Object.keys(posts.byNickNorm).filter(function (k) {
+        return k && k !== key && (k.indexOf(key) === 0 || key.indexOf(k) === 0);
+      });
+      if (cands.length === 1) {
+        postAll = posts.byNickNorm[cands[0]] || 0;
+        postCount = (posts.byNickEarlyNorm && posts.byNickEarlyNorm[cands[0]]) || 0;
+        chartCount = (chart.byNickNorm && chart.byNickNorm[cands[0]]) || 0;
+        matched = "partial";
+      }
+    }
+
+    /* 완주: 1~20일 15건 + 검산도표. 12회 이상 완주자는 말일까지 인정되므로 월 전체 15건도 함께 본다. */
+    let verdict = "none";
+    if (postCount >= PASS_POSTS && chartCount > 0) verdict = "done";
+    else if (postAll >= PASS_POSTS && chartCount > 0) verdict = "late";
+    else if (postAll > 0 || chartCount > 0) verdict = "progress";
+
     results.push({
       month: m,
       posts: postCount,
+      postsAll: postAll,
       chart: chartCount > 0,
       verdict,
+      matched,
       partial: !!(posts.partial || chart.partial),
       error: posts.failed || chart.failed || null
     });
   }
 
   const done = results.filter(function (r) { return r.verdict === "done"; })[0];
-  const best = done || results.slice().sort(function (a, b) { return b.posts - a.posts; })[0] || null;
+  const late = results.filter(function (r) { return r.verdict === "late"; })[0];
+  const best = done || late || results.slice().sort(function (a, b) { return b.postsAll - a.postsAll; })[0] || null;
 
   let suggest;
   if (best && best.verdict === "done") {
@@ -247,11 +301,19 @@ async function checkNickname(nickname, months) {
       fee: 30000,
       label: "지속 완주자 3만 원",
       refund: true,
-      reason: best.month.slice(5) + "월 물건검색 " + best.posts + "건 · 검산도표 완료 — 24회 이상이면 무료"
+      reason: best.month.slice(5) + "월 1~20일 " + best.posts + "건 · 검산도표 완료 — 24회 이상이면 평생 무료"
+    };
+  } else if (best && best.verdict === "late") {
+    suggest = {
+      kind: "continue",
+      fee: 30000,
+      label: "지속 완주자 3만 원",
+      refund: true,
+      reason: best.month.slice(5) + "월 말일까지 " + best.postsAll + "건 · 검산도표 완료 — 12회 이상 완주자만 인정되는 기한입니다"
     };
   } else if (best && best.verdict === "progress") {
     const miss = [];
-    if (best.posts < PASS_POSTS) miss.push("물건검색 " + best.posts + "/" + PASS_POSTS + "건");
+    if (best.posts < PASS_POSTS) miss.push("1~20일 " + best.posts + "/" + PASS_POSTS + "건");
     if (!best.chart) miss.push("검산도표 미등록");
     suggest = {
       kind: "new",
@@ -270,7 +332,7 @@ async function checkNickname(nickname, months) {
     };
   }
 
-  return { nickname: nick, checkedAt: new Date().toISOString(), results, best, suggest };
+  return { nickname: nick, matched: best ? best.matched : "none", checkedAt: new Date().toISOString(), results, best, suggest };
 }
 
 function newId() {
@@ -572,6 +634,7 @@ export async function challengeHandler(req, res) {
           nickname: chk.nickname,
           month: chk.best.month,
           posts: chk.best.posts,
+          postsAll: chk.best.postsAll,
           chart: !!chk.best.chart,
           verdict: chk.best.verdict,
           partial: !!chk.best.partial,
