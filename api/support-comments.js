@@ -36,6 +36,7 @@ import { put, get } from "@vercel/blob";
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import { loadOrder } from "./_lib/orders.js";
 import { verifyPay } from "./_lib/payclaim.js";
+import { challengeHandler } from "./_lib/challenge.js";
 
 const STORE_VERSION = 1;
 const MAX_KEEP = 300;
@@ -206,6 +207,13 @@ function originOk(req) {
 }
 
 export default async function handler(req, res) {
+  /* 챌린지 신청 API — vercel.json 의 rewrite(/api/challenge → 여기?api=challenge)로 들어온다.
+     Hobby 플랜 함수 12개 한도 때문에 새 함수 파일을 만들지 않고 이 함수가 넘겨받는다.
+     (내용은 api/_lib/challenge.js) */
+  if (new URL(req.url, "https://zlbu-auction-api.vercel.app").searchParams.get("api") === "challenge") {
+    return challengeHandler(req, res);
+  }
+
   if (handlePreflight(req, res)) return;
 
   const url = new URL(req.url, "https://zlbu-auction-api.vercel.app");

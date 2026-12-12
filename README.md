@@ -24,6 +24,7 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `POST /api/payapp` | 페이앱 결제창 링크(`payurl`) 발급 — 즐부 허브 후원·책 구매 |
 | `POST /api/payapp-feedback` | 페이앱 결제 결과 웹훅(`linkval` 검증 후 `SUCCESS` 응답) |
 | `GET/POST/DELETE /api/support-comments` | 즐부 응원 페이지의 응원 댓글(방명록) — 조회·작성·관리자 삭제 |
+| `GET/POST/PATCH/DELETE /api/challenge` | 물건검색 챌린지 신청 접수·공개 집계·관리자 목록/입완·검산 토글/삭제 |
 | `GET /api/interior-vendor` | 인테리어 문의 — 물건지 지역·공종에 맞는 업체 **1곳**만 반환 |
 | `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
 
@@ -116,7 +117,7 @@ GET  /api/analyze?kind=gongmae&probe=1             → 키·목록·상세 점�
 | `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
 | `INTERIOR_VENDORS_B64` | - | 인테리어 업체DB 비상용. Vercel Blob(`interior/vendors.json`)을 못 읽을 때만 쓴다. 같은 방식(gzip+base64)이다. |
 | `SUPPORT_ADMIN_TOKEN` | - | 응원 댓글 삭제 비밀값. 없으면 `zlbu`(support.html 의 `?admin=zlbu` 화면과 같은 값). |
-| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
+| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글·챌린지 신청 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
 
@@ -202,6 +203,27 @@ DELETE /api/support-comments?id=c...    헤더 x-admin-token: <SUPPORT_ADMIN_TOK
 - `amount` 는 0(응원만) 또는 1,000~1,000,000원. 화면에서는 닉네임 옆 금색 배지로 보여 준다.
 - 빈 메시지 거절, 닉네임 20자·메시지 300자 제한, 꺾쇠괄호 제거, 같은 IP 15초 쿨다운, 허니팟(`hp`) 칸.
 - 삭제 비밀값은 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`). 응답·오류는 `{ ok, code, message }` 형식.
+
+### `/api/challenge` — 물건검색 챌린지 신청서
+
+즐부 허브 `challenge.html` 이 씁니다. Vercel Hobby 플랜의 배포당 함수 12개 한도 때문에
+새 함수 파일을 만들지 않고, `vercel.json` 의 rewrite 로 `/api/challenge` → `/api/support-comments?api=challenge`
+에 연결합니다(받는 쪽이 `api/_lib/challenge.js` 로 넘깁니다).
+
+```
+POST   /api/challenge  { kind, round?, name, phone, teatime?, finisher?, memo?, hp? }
+GET    /api/challenge                    공개 — 익명 집계만
+GET    /api/challenge?admin=1&month=2026-12&kind=&q=   관리자 — 목록 (헤더 x-admin-token)
+PATCH  /api/challenge  { id, depositChecked?, chartChecked?, adminNote? }
+DELETE /api/challenge?id=ch...
+```
+
+- 저장소는 **Vercel Blob** 비공개 스토어의 `challenge/applications.json` 한 파일(최근 2,000건). `ifMatch`(ETag) 동시성 제어는 support-comments 와 같다.
+- 신청 구분 `kind`: `continue`(지속 완주자 3만·24회 이상 무료) · `new`(신규·재도전 10만) · `pause`(중단·휴식, 입금 없음) · `teatime`(티타임만 2.5만·완주자 무료).
+  완주 회차 `round`: `24`·`20`·`12`·`6`·`3`·`1`. 금액(`fee`)은 **서버가 구분·회차로 계산**하고 브라우저가 보낸 금액은 쓰지 않는다.
+- 공개 조회는 이름·연락처·메모를 **절대** 돌려주지 않고 `{ total, continue, newRetry, pause, teatime, deposit, chart }` 수치만 준다.
+- 연락처는 숫자만 남겨 `010-0000-0000` 으로 맞춰 저장, 같은 IP 20초 쿨다운·시간당 12건 제한, 허니팟(`hp`).
+- 관리자 열쇠는 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`) — `challenge.html?admin=zlbu` 와 짝.
 
 ### `/api/book-return` · `/api/book-download` — 전자책 결제 직후 PDF 내려받기
 
