@@ -2,6 +2,7 @@
 
 import { searchCase, extractCaseInfo, COURT_DEEP_LINK } from "./court.js";
 import { fetchTrades } from "./rtms.js";
+import { fetchTypeMonth, fetchTypeTrades, datasetOf } from "./rtms-types.js";
 import { findRegion, nearbyRegions } from "./regions.js";
 import { formatWon, formatArea, wonToManwon, recentMonths, todaySeoul, dotDate } from "./format.js";
 import { lookupKbPrice } from "./kb.js";
@@ -10,6 +11,22 @@ import { inferAreaFromTrades, dongOf } from "./pricing.js";
 
 const NEARBY_MONTHS = 6;
 const NEARBY_REGIONS = 6;
+
+/** 물건 종류(법원 물건용도·이름) → 국토부 실거래 데이터셋 키 */
+function detectMarketKind(courtInfo, address, aptName) {
+  const use = String(courtInfo?.useName || "");
+  const listType = String(courtInfo?.listType || "");
+  const name = String(aptName || courtInfo?.buildingName || courtInfo?.building || "");
+  if (/오피스텔/.test(use) || /오피스텔/.test(name)) return "offi";
+  if (/아파트/.test(use) || /아파트/.test(name)) return "apt";
+  if (/연립|다세대|빌라/.test(use) || /빌라|연립|다세대/.test(name)) return "rh";
+  if (/단독|다가구/.test(use)) return "sh";
+  if (/토지|임야/.test(use) || /^토지$/.test(listType)) return "land";
+  if (/상가|업무|공장/.test(use)) return "nrg";
+  if (listType === "건물" || listType === "기타") return "nrg";
+  if (/근린|상가|지식산업|공장|창고/.test(name)) return "nrg";
+  return "apt";
+}
 
 function normalizeName(value) {
   return String(value || "")
@@ -153,6 +170,13 @@ export async function analyze(input) {
   if (address && !region) warnings.push("주소에서 시군구를 확인하지 못해 실거래가를 조회하지 못했습니다.");
   if (!address) warnings.push("주소가 없어 실거래가를 조회하지 못했습니다.");
 
+  /* ---- 4~7번: 물건 종류를 보고 국토부 실거래 데이터셋을 고른다 ----
+     아파트·연립다세대·오피스텔·단독다가구·상업업무용·토지가 각각 다른 오픈API라
+     물건 종류에 맞는 데이터셋으로 조회한다. 그 유형의 활용신청이 없는 키면
+     같은 유형 거래는 비워 두고(0건으로 단정하지 않고 이유를 남김) 주변 시세만 아파트로 계산한다. */
+  const marketKind = detectMarketKind(courtInfo, address, aptName);
+  const marketInfo = datasetOf(marketKind);
+
   let subjectTrades = [];
   let subjectMatched = [];
   let volume12m = null;
@@ -161,66 +185,108 @@ export async function analyze(input) {
   let nearbyVolume = null;
   let tradeErrors = [];
   let tradeRequested = 0;
+  let marketUsed = marketKind;      /* 실제 거래를 집계한 데이터셋 */
+  let nearbyUsed = marketKind;      /* 주변 시세를 집계한 데이터셋 */
+  let marketKeyRejected = false;    /* 이 물건 유형의 활용신청이 안 된 키 */
+  let typeQueryOk = marketKind === "apt";
 
   if (region) {
     const months12 = recentMonths(12);
     const months6 = recentMonths(NEARBY_MONTHS);
     const nearbyList = input.skipNearby ? [] : nearbyRegions(region, 50, NEARBY_REGIONS);
 
-    const [subjectRes, nearbyRes] = await Promise.all([
-      fetchTrades([region.code], months12, 4),
-      nearbyList.length
-        ? fetchTrades(nearbyList.map((r) => r.code), months6, 4)
-        : Promise.resolve({ items: [], errors: [] })
-    ]);
-
-    tradeErrors = subjectRes.errors || [];
-    tradeRequested = subjectRes.requested || 0;
-
-    const umdNm = (address.match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
-    const jibun = (address.match(/(\d+-\d+)(?=\s|$)/) || address.match(/(?<=\s)(\d+)(?=\s|$)/) || [])[1] || "";
-    const subject = matchSubjectTrades(dedupeTrades(subjectRes.items), { aptName, umdNm, jibun, area });
-    subjectMatched = subject.matched;
-
-    // 전용면적을 모를 때는 같은 단지 — 호수에서 동을 알 수 있으면 그 동 — 실제 거래의 대표 면적을 기준으로 삼는다.
-    if (!area && subject.matched.length) {
-      const inferred = inferAreaFromTrades(subject.matched, {
-        dong: dongOf(courtInfo?.building) || dongOf(address)
-      });
-      if (inferred) {
-        area = inferred.area;
-        areaSource = inferred.source;
+    /* 유형 데이터셋이 이 키로 열리는지 한 달치로 먼저 확인한다 —
+       안 열리면 12개월·6개월 호출을 36번씩 헛되이 보내지 않는다. */
+    if (marketKind !== "apt") {
+      const probe = await fetchTypeMonth(marketKind, region.code, months12[0]);
+      typeQueryOk = Boolean(probe.ok);
+      if (!probe.ok && probe.code === "KEY_REJECTED") marketKeyRejected = true;
+      if (!probe.ok) {
+        warnings.push(
+          `${marketInfo.label} 실거래를 조회하지 못했습니다${probe.code === "KEY_REJECTED"
+            ? " — 공공데이터포털에서 이 물건 유형 실거래 API 활용신청이 필요합니다"
+            : ` (${probe.message || probe.code})`}`
+        );
       }
     }
 
-    /* 최근 계약 5건 — 물건 평형(면적)과 같은 계약을 먼저 보여 준다.
-       같은 단지라도 평형이 다르면 가격이 딴판이라, 다른 평형 계약으로 카드를 채우면 물건값을 오해한다. */
-    const sameAreaTrades = area
-      ? subject.matched.filter((it) => it.area && similarArea(it.area, area, 0.1, 4))
-      : [];
-    subjectTrades = sortDesc(sameAreaTrades.length >= 2 ? sameAreaTrades : subject.matched)
-      .slice(0, 5)
-      .map((it) => ({
-        date: dealDate(it),
-        price: formatWon(it.price),
-        area: formatArea(it.area),
-        floor: it.floor || null,
-        apt: it.aptNm || ""
-      }));
+    if (typeQueryOk) {
+      const subjectRes = marketKind === "apt"
+        ? await fetchTrades([region.code], months12, 4)
+        : await fetchTypeTrades(marketKind, [region.code], months12, 4);
+      tradeErrors = subjectRes.errors || [];
+      tradeRequested = subjectRes.requested || 0;
+      if (marketKind !== "apt" && subjectRes.keyRejected) {
+        marketKeyRejected = true;
+        typeQueryOk = false;
+      } else {
+        const umdNm = (address.match(/([가-힣0-9]+동)(?=\s|$|[0-9])/) || [])[1] || "";
+        const jibun = (address.match(/(\d+-\d+)(?=\s|$)/) || address.match(/(?<=\s)(\d+)(?=\s|$)/) || [])[1] || "";
+        const subject = matchSubjectTrades(dedupeTrades(subjectRes.items), { aptName, umdNm, jibun, area });
+        subjectMatched = subject.matched;
 
-    const cutoffKey = months12[months12.length - 1];
-    volume12m = subject.matched.filter((it) => {
-      const key = `${it.year}${String(it.month).padStart(2, "0")}`;
-      return key >= cutoffKey;
-    }).length;
+        // 전용면적을 모를 때는 같은 단지 — 호수에서 동을 알 수 있으면 그 동 — 실제 거래의 대표 면적을 기준으로 삼는다.
+        if (!area && subject.matched.length) {
+          const inferred = inferAreaFromTrades(subject.matched, {
+            dong: dongOf(courtInfo?.building) || dongOf(address)
+          });
+          if (inferred) {
+            area = inferred.area;
+            areaSource = inferred.source;
+          }
+        }
 
-    tradeScope = subject.how
-      ? `${region.sido} ${region.name} · ${subject.how} 기준`
-      : `${region.sido} ${region.name} · 일치하는 단지를 찾지 못함`;
+        /* 최근 계약 5건 — 물건 평형(면적)과 같은 계약을 먼저 보여 준다.
+           같은 단지라도 평형이 다르면 가격이 딴판이라, 다른 평형 계약으로 카드를 채우면 물건값을 오해한다. */
+        const sameAreaTrades = area
+          ? subject.matched.filter((it) => it.area && similarArea(it.area, area, 0.1, 4))
+          : [];
+        subjectTrades = sortDesc(sameAreaTrades.length >= 2 ? sameAreaTrades : subject.matched)
+          .slice(0, 5)
+          .map((it) => ({
+            date: dealDate(it),
+            price: formatWon(it.price),
+            area: formatArea(it.area),
+            floor: it.floor || null,
+            apt: it.aptNm || "",
+            memo: [it.jimok, it.buildingType].filter(Boolean).join(" ") || ""
+          }));
 
+        const cutoffKey = months12[months12.length - 1];
+        volume12m = subject.matched.filter((it) => {
+          const key = `${it.year}${String(it.month).padStart(2, "0")}`;
+          return key >= cutoffKey;
+        }).length;
+
+        tradeScope = subject.how
+          ? `${region.sido} ${region.name} · ${subject.how} 기준`
+          : `${region.sido} ${region.name} · 일치하는 단지를 찾지 못함`;
+      }
+    }
+
+    if (!typeQueryOk) {
+      marketUsed = "apt";
+      tradeScope = `${region.sido} ${region.name} · ${marketInfo.label} 실거래 데이터 없음(활용신청 필요)`;
+      volume12m = null; /* 0건으로 단정하지 않는다 — 조회 자체를 못 했으므로 */
+    }
+
+    /* 주변 50km 평균가·거래량 — 유형 데이터셋이 열리면 같은 유형으로, 아니면 아파트로 */
+    nearbyUsed = marketUsed;
     if (!input.skipNearby) {
+      const nearbyCodes = nearbyList.map((r) => r.code);
+      let nearbyRes;
+      if (nearbyUsed === "apt") {
+        nearbyRes = nearbyCodes.length ? await fetchTrades(nearbyCodes, months6, 4) : { items: [], errors: [] };
+      } else {
+        nearbyRes = nearbyCodes.length
+          ? await fetchTypeTrades(nearbyUsed, nearbyCodes, months6, 4)
+          : { items: [], errors: [] };
+      }
+
       const nearbyItems = dedupeTrades(nearbyRes.items || []);
-      const similar = nearbyItems.filter((it) => (area ? similarArea(it.area, area) : true));
+      const similar = nearbyItems.filter((it) => (area && nearbyUsed !== "land" && nearbyUsed !== "sh"
+        ? similarArea(it.area, area)
+        : true));
       const pool = similar.length ? similar : nearbyItems;
       const avgManwon = average(pool.map((it) => it.price));
 
@@ -231,14 +297,18 @@ export async function analyze(input) {
           ? `반경 50km 내 최근접 ${nearbyList.length}개 시군구(${nearbyList
               .map((r) => r.name)
               .join("·")}) · 최근 ${NEARBY_MONTHS}개월 · ${
-              area ? `유사면적 ${Math.round(area * 0.8)}~${Math.round(area * 1.2)}㎡` : "면적 전체"
-            }`
-          : "주변 시군구를 찾지 못했습니다."
+              area && nearbyUsed !== "land" && nearbyUsed !== "sh"
+                ? `유사면적 ${Math.round(area * 0.8)}~${Math.round(area * 1.2)}㎡`
+                : "면적 전체"
+            } · ${datasetOf(nearbyUsed).label} 기준`
+          : "주변 시군구를 찾지 못했습니다.",
+        dataset: nearbyUsed
       };
       nearbyVolume = {
         avg: pool.length ? Number((pool.length / NEARBY_MONTHS).toFixed(1)) : 0,
         months: NEARBY_MONTHS,
-        total: pool.length
+        total: pool.length,
+        dataset: nearbyUsed
       };
     }
   }
@@ -332,6 +402,32 @@ export async function analyze(input) {
     volume12m,
     nearby,
     nearbyVolume,
+    /* 4~7번이 어느 실거래 데이터셋으로 계산됐는지 — 화면이 그대로 적어 보여 줍니다 */
+    market: {
+      kind: marketKind,
+      label: marketInfo.label,
+      unit: marketInfo.unit,
+      dataset: marketUsed,
+      datasetLabel: datasetOf(marketUsed).label,
+      typeMatched: marketUsed === marketKind,
+      nearbyDataset: nearbyUsed,
+      nearbyLabel: datasetOf(nearbyUsed).label,
+      lookup: marketInfo.lookup,
+      note: marketKind === "apt"
+        ? "같은 단지 최근 계약(면적 함께 표시)"
+        : marketInfo.named
+        ? `같은 ${marketInfo.unit}명·지번의 최근 계약`
+        : "같은 법정동·지번의 최근 계약",
+      fallback: nearbyUsed !== marketKind,
+      fallbackNote: nearbyUsed !== marketKind
+        ? `주변 시세·거래량은 아파트 매매 실거래로 계산했습니다 — ${marketInfo.label} 실거래 활용신청이 승인되면 같은 유형으로 바뀝니다`
+        : "",
+      /* 이 물건 유형 실거래를 아예 조회하지 못한 경우(활용신청 전) */
+      typeUnavailable: marketKind !== "apt" && marketKeyRejected,
+      needApply: marketKind !== "apt" && marketKeyRejected
+        ? { label: marketInfo.label, url: marketInfo.applyUrl || "https://www.data.go.kr" }
+        : null
+    },
     registry: [
       ...(courtInfo?.claimAmount
         ? [`청구금액 ${formatWon(wonToManwon(courtInfo.claimAmount))} (법원 자료)`]
@@ -347,7 +443,15 @@ export async function analyze(input) {
     item,
     items: courtItems,
     meta: {
-      source: "대법원 법원경매정보 + 국토교통부 아파트 매매 실거래가",
+      source: `대법원 법원경매정보 + 국토교통부 ${datasetOf(marketUsed).label} 실거래가`,
+      market: {
+        requested: marketKind,
+        requestedLabel: marketInfo.label,
+        used: marketUsed,
+        usedLabel: datasetOf(marketUsed).label,
+        nearby: nearbyUsed,
+        keyRejected: marketKeyRejected
+      },
       regionCode: region?.code || null,
       regionName: region ? `${region.sido} ${region.name}` : null,
       tradeScope,
