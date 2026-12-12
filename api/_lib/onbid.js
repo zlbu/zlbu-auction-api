@@ -718,6 +718,9 @@ export async function gongmaeReport(input = {}) {
   });
   warnings.push(...(price.warnings || []));
 
+  /* 온비드에 건물면적이 없으면 실거래로 추정한 면적을 쓴다(같은 단지·같은 동 기준) */
+  const shownArea = areaSqm || Number(price.area) || 0;
+  const areaSourceShown = areaSqm ? "입력" : price.areaSource || "";
   /* KB시세는 단지명 매칭이 틀리면 엉뚱한 단지 숫자가 붙는다 — 면적이 크게 다르면 버린다 */
   let kbPrice = price.kbPrice;
   let kbNote = price.kbNote || "";
@@ -784,8 +787,8 @@ export async function gongmaeReport(input = {}) {
       road,
       lot: lot || address,
       building,
-      area: areaSqm
-        ? `${formatArea(areaSqm)}${price.areaSource === "실거래 기준" ? " (실거래 기준)" : ""}`
+      area: shownArea
+        ? `${formatArea(shownArea)}${String(areaSourceShown || "").includes("실거래") ? ` (${areaSourceShown})` : ""}`
         : ""
     },
     rights: {

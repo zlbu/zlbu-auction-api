@@ -6,6 +6,7 @@ import { findRegion, nearbyRegions } from "./regions.js";
 import { formatWon, formatArea, wonToManwon, recentMonths, todaySeoul, dotDate } from "./format.js";
 import { lookupKbPrice } from "./kb.js";
 import { kbText, areaText } from "./property.js";
+import { inferAreaFromTrades, dongOf } from "./pricing.js";
 
 const NEARBY_MONTHS = 6;
 const NEARBY_REGIONS = 6;
@@ -189,18 +190,14 @@ export async function analyze(input) {
       apt: it.aptNm || ""
     }));
 
-    // 전용면적을 모를 때는 같은 단지 실제 거래의 대표 면적을 기준으로 삼는다.
+    // 전용면적을 모를 때는 같은 단지 — 호수에서 동을 알 수 있으면 그 동 — 실제 거래의 대표 면적을 기준으로 삼는다.
     if (!area && subject.matched.length) {
-      const counts = new Map();
-      for (const it of subject.matched) {
-        if (!it.area) continue;
-        const key = Math.round(it.area * 100) / 100;
-        counts.set(key, (counts.get(key) || 0) + 1);
-      }
-      const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (best) {
-        area = best[0];
-        areaSource = "실거래 기준";
+      const inferred = inferAreaFromTrades(subject.matched, {
+        dong: dongOf(courtInfo?.building) || dongOf(address)
+      });
+      if (inferred) {
+        area = inferred.area;
+        areaSource = inferred.source;
       }
     }
 
@@ -300,7 +297,7 @@ export async function analyze(input) {
       road: courtInfo?.road || "",
       lot: courtInfo?.address || address || "",
       building: courtInfo?.building || "",
-      area: area ? `${formatArea(area)}${areaSource === "실거래 기준" ? " (실거래 기준)" : ""}` : courtInfo?.listType || ""
+      area: area ? `${formatArea(area)}${areaSource && areaSource !== "입력" ? ` (${areaSource})` : ""}` : courtInfo?.listType || ""
     },
     rights: {
       base: rights.length ? rights.join(", ") : "",

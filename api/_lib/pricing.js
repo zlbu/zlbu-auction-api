@@ -55,6 +55,57 @@ export function dealDate(item) {
   return `${item.year}-${String(item.month).padStart(2, "0")}-${String(item.day || 1).padStart(2, "0")}`;
 }
 
+/** 주소·건물 표기에서 동을 뽑는다. 예: "… 인정멜로디아파트 103동 16층1607호" → "103" */
+export function dongOf(text) {
+  const m = String(text || "").match(/([0-9]{1,4})\s*동(?![가-힣])/);
+  return m ? m[1].replace(/^0+(?=.)/, "") : "";
+}
+
+/** 실거래 항목을 면적(소수 2자리)별로 세어 많은 순으로 돌려준다. */
+function areaTally(items) {
+  const counts = new Map();
+  for (const it of items || []) {
+    if (!it.area) continue;
+    const key = Math.round(it.area * 100) / 100;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([area, count]) => ({ area, count }))
+    .sort((a, b) => b.count - a.count || a.area - b.area);
+}
+
+/**
+ * 법원·온비드 자료에 전용면적이 없을 때 같은 단지 실거래로 물건 면적을 추정한다.
+ *  · 동을 알 수 있으면 그 동의 거래를 먼저 본다 — 한 동이 한 평형인 단지가 대부분이다.
+ *  · 동 거래가 여러 평형으로 갈리면(대표 면적이 80% 미만) 단지 전체 대표 면적으로 되돌린다.
+ *  · source 는 화면에 그대로 붙는 문구다("{동}동 실거래 기준" / "실거래 기준").
+ */
+export function inferAreaFromTrades(matched = [], { dong = "" } = {}) {
+  const items = (matched || []).filter((it) => it && it.area);
+  if (!items.length) return null;
+
+  const dongKey = String(dong || "").replace(/[^0-9]/g, "");
+  if (dongKey) {
+    const dongItems = items.filter(
+      (it) => String(it.aptDong || "").replace(/[^0-9]/g, "") === dongKey
+    );
+    const dongTally = areaTally(dongItems);
+    const dongTotal = dongTally.reduce((sum, row) => sum + row.count, 0);
+    if (dongTotal >= 2 && dongTally[0].count / dongTotal >= 0.8) {
+      return {
+        area: dongTally[0].area,
+        source: `${dongKey}동 실거래 기준`,
+        dong: dongKey,
+        count: dongTally[0].count,
+        total: dongTotal
+      };
+    }
+  }
+
+  const all = areaTally(items);
+  return all.length ? { area: all[0].area, source: "실거래 기준", dong: "", count: all[0].count, total: items.length } : null;
+}
+
 /** 단지명/지번/법정동 순으로 대상 물건의 실거래를 골라낸다. */
 export function matchSubjectTrades(items, { aptName, umdNm, jibun, area }) {
   const aptKey = normalizeName(aptName);
@@ -153,18 +204,12 @@ export async function priceContext(input = {}) {
       apt: it.aptNm || ""
     }));
 
-  /* 전용면적을 모를 때는 같은 단지 실제 거래의 대표 면적을 기준으로 삼는다. */
+  /* 전용면적을 모를 때는 같은 단지(가능하면 같은 동) 실제 거래의 대표 면적을 기준으로 삼는다. */
   if (!area && subject.matched.length) {
-    const counts = new Map();
-    for (const it of subject.matched) {
-      if (!it.area) continue;
-      const key = Math.round(it.area * 100) / 100;
-      counts.set(key, (counts.get(key) || 0) + 1);
-    }
-    const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-    if (best) {
-      area = best[0];
-      areaSource = "실거래 기준";
+    const inferred = inferAreaFromTrades(subject.matched, { dong: dongOf(address) });
+    if (inferred) {
+      area = inferred.area;
+      areaSource = inferred.source;
       result.area = area;
       result.areaSource = areaSource;
     }
