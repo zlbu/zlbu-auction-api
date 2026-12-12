@@ -218,9 +218,11 @@ PATCH  /api/challenge  { id, depositChecked?, chartChecked?, adminNote? }
 DELETE /api/challenge?id=ch...
 ```
 
-- 저장소는 **Vercel Blob** 비공개 스토어의 `challenge/applications.json` 한 파일(최근 2,000건). `ifMatch`(ETag) 동시성 제어는 support-comments 와 같다.
+- 저장소는 **Vercel Blob** 비공개 스토어의 `challenge/applications.json` 한 파일(최근 20,000건 · 사실상 영구 누적). `ifMatch`(ETag) 동시성 제어는 support-comments 와 같다.
+  지우지 않는 한 지난달 신청도 그대로 남고, 관리자 화면의 월 선택·엑셀(CSV)에서 그대로 꺼내 쓴다.
 - 신청 구분 `kind`: `continue`(지속 완주자 3만·24회 이상 무료) · `new`(신규·재도전 10만) · `pause`(중단·휴식, 입금 없음) · `teatime`(티타임만 2.5만·완주자 무료).
-  완주 회차 `round`: `24`·`20`·`12`·`6`·`3`·`1`. 금액(`fee`)은 **서버가 구분·회차로 계산**하고 브라우저가 보낸 금액은 쓰지 않는다.
+  완주 회차 `round`: `24`·`20`·`12`·`6`·`3`·`1`. 금액(`fee`)은 **신청서 저장 시 서버가 구분·회차로 계산해 필드에 남긴다**(브라우저가 보낸 금액은 쓰지 않는다).
+  관리자 조회는 그 `fee`의 월별/전체 합계를 `sums`로 함께 준다(공개 응답에는 금액을 넣지 않는다).
 - 공개 조회는 이름·연락처·메모를 **절대** 돌려주지 않고 `{ total, continue, newRetry, pause, teatime, deposit, chart }` 수치만 준다.
 - 연락처는 숫자만 남겨 `010-0000-0000` 으로 맞춰 저장, 같은 IP 20초 쿨다운·시간당 12건 제한, 허니팟(`hp`).
 - 관리자 열쇠는 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`) — `challenge.html?admin=zlbu` 와 짝.

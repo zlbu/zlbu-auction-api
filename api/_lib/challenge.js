@@ -11,8 +11,9 @@
  *     이름·연락처·메모 같은 개인정보는 절대 내보내지 않는다. 익명 집계 수치만.
  *
  *   GET    /api/challenge?admin=1    (관리자: 헤더 x-admin-token 또는 ?token=)
- *     → { ok:true, month?, counts, months:[…], items:[…] }
+ *     → { ok:true, month?, counts, sums:{ overall:{count,fee,feePaid}, byMonth:{…} }, months:[…], items:[…] }
  *     ?month=2026-12 · ?kind=continue · ?q=이름/전화 끝자리 로 거른다.
+ *     sums = 신청 건마다 서버가 계산해 붙여 둔 fee(입금 예정 금액)의 월별·전체 합계.
  *
  *   PATCH  /api/challenge            (관리자)
  *     { id, depositChecked?, chartChecked?, adminNote? }
@@ -23,7 +24,7 @@
  *
  * 저장소: Vercel Blob 비공개 스토어의 challenge/applications.json 한 파일.
  *   support/comments.json 과 같은 방식 — 매번 읽어 고쳐 쓰고, ifMatch(ETag) 로 동시 저장을 막고,
- *   부딪히면 한 번 다시 읽어 합쳐 쓴다. 최근 2,000건까지 남긴다.
+ *   부딪히면 한 번 다시 읽어 합쳐 쓴다. 지우지 않는 한 계속 쌓인다(최근 20,000건까지 보관).
  *
  * 관리자 비밀값: 환경변수 SUPPORT_ADMIN_TOKEN 이 있으면 그 값, 없으면 "zlbu"
  *   (support.html·challenge.html 의 ?admin=zlbu 화면과 같은 열쇠).
@@ -38,7 +39,7 @@ import { handlePreflight, sendJson } from "./http.js";
 
 const STORE_PATH = "challenge/applications.json";
 const STORE_VERSION = 1;
-const MAX_KEEP = 2000;
+const MAX_KEEP = 20000;   /* 사실상 영구 보관 — 넘어가면 오래된 것부터 정리(100건/월이면 16년분) */
 
 const MAX_NAME = 20;
 const MAX_MEMO = 200;
@@ -231,6 +232,18 @@ function countsOf(items, month) {
     if (c.chartChecked) counts.chart += 1;
   }
   return counts;
+}
+
+/* 관리자용 돈 합계 — 입금 예정 금액과 입금 확인된 금액. 공개 응답에는 넣지 않는다. */
+function moneyOf(list) {
+  let fee = 0;
+  let feePaid = 0;
+  for (const c of list) {
+    const f = Number(c.fee) || 0;
+    fee += f;
+    if (c.depositChecked) feePaid += f;
+  }
+  return { count: list.length, fee, feePaid };
 }
 
 /* 관리자 목록 — 최신순. */
@@ -489,11 +502,20 @@ export async function challengeHandler(req, res) {
 
     const months = Array.from(new Set(store.items.map((c) => c.month))).sort().reverse();
 
+    const byMonth = {};
+    for (const c of store.items) {
+      byMonth[c.month] = byMonth[c.month] || [];
+      byMonth[c.month].push(c);
+    }
+    const sums = { overall: moneyOf(store.items), byMonth: {} };
+    Object.keys(byMonth).forEach(function (m) { sums.byMonth[m] = moneyOf(byMonth[m]); });
+
     return sendJson(req, res, 200, {
       ok: true,
       month: monthParam || kstMonth(),
       months: months.length ? months : [kstMonth()],
       counts: countsOf(store.items, monthParam || kstMonth()),
+      sums,
       total: list.length,
       updatedAt: store.updatedAt,
       items: list.slice(0, MAX_KEEP).map(adminView)
