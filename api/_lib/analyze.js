@@ -12,6 +12,17 @@ import { inferAreaFromTrades, dongOf } from "./pricing.js";
 const NEARBY_MONTHS = 6;
 const NEARBY_REGIONS = 6;
 
+/** 건물명이 없는 물건(토지·나대지)의 제목 — "동외동 59-16 토지" 처럼 주소+종류로 */
+function subjectTitle(courtInfo, address) {
+  const type = String(courtInfo?.listType || "");
+  if (!/토지|건물/.test(type)) return type;
+  const src = String(address || "");
+  const umd = (src.match(/([가-힣0-9]+[동리읍면])(?=\s|$|[0-9])/) || [])[1] || "";
+  const jibun = (src.match(/(\d+(?:-\d+)?)(?=\s|$)/) || [])[1] || "";
+  const head = [umd, jibun].filter(Boolean).join(" ");
+  return head ? `${head} ${type}` : type;
+}
+
 /** 물건 종류(법원 물건용도·이름) → 국토부 실거래 데이터셋 키 */
 function detectMarketKind(courtInfo, address, aptName) {
   const use = String(courtInfo?.useName || "");
@@ -370,7 +381,7 @@ export async function analyze(input) {
     floor: courtInfo?.floor ?? null,
     dong: courtInfo?.dong || "",
     court: courtInfo?.court || input.court || "",
-    name: aptName || courtInfo?.building || courtInfo?.listType || "",
+    name: aptName || courtInfo?.building || subjectTitle(courtInfo, address) || "",
     status: statusText,
     address: {
       road: courtInfo?.road || "",
