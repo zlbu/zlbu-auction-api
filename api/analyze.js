@@ -57,14 +57,40 @@ export default async function handler(req, res) {
       });
     }
     try {
+      /* 법원을 모를 때(court 비움·auto) — 전국 법원에서 사건을 찾아 그 법원으로 추적합니다 */
+      let trackCourt = String(params.court || "").trim();
+      let autoCourt = null;
+      if (!trackCourt || /^(auto|자동|자동검색|전체|all)$/i.test(trackCourt)) {
+        const found = await findCaseCourt({ caseNo: cn, itemNo: wantItemNo });
+        if (!found.ok || !found.matches.length) {
+          return sendJson(req, res, 200, {
+            ok: false,
+            kind: "track",
+            code: found.code || "CASE_NOT_FOUND",
+            caseNo: cn,
+            itemNo: wantItemNo,
+            message: found.message || "전국 법원에서 이 사건을 찾지 못했습니다."
+          }, 60);
+        }
+        autoCourt = {
+          court: found.matches[0].court,
+          courtShort: found.matches[0].courtShort || "",
+          others: found.matches.slice(1).map((m) => ({ court: m.court, address: m.address || m.road || "" })),
+          tried: found.tried
+        };
+        trackCourt = found.matches[0].court;
+      }
       const result = await track({
         caseNo: cn,
-        court: String(params.court || "").trim(),
+        court: trackCourt,
         itemNo: wantItemNo,
         after: params.after || params.from || "",
         months: params.months || "",
         price: params.price || params.actual || ""
       });
+      if (autoCourt && result && typeof result === "object") {
+        result.meta = { ...(result.meta || {}), autoCourt };
+      }
       const solid = result?.item && (result.sales?.length || result.recent?.length);
       return sendJson(req, res, 200, result, solid ? 60 * 60 * 3 : 60 * 10);
     } catch (err) {
