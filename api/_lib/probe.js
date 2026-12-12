@@ -6,6 +6,7 @@
 
 import { handlePreflight, sendJson } from "./http.js";
 import { fetchMonth, serviceKey } from "./rtms.js";
+import { datasetStatus } from "./rtms-types.js";
 import { searchCase } from "./court.js";
 import { todaySeoul, recentMonths } from "./format.js";
 
@@ -39,6 +40,10 @@ export default async function handler(req, res) {
     if (!r.ok) {
       const classic = await fetchMonth(lawdCd, ym, { endpoint: "classic" });
       report.dataGoKr.classic = { ok: classic.ok, code: classic.code, message: classic.message || "", count: (classic.items || []).length };
+    }
+    /* 물건 종류별 실거래 데이터셋(연립·다세대·오피스텔·단독·상업업무용·토지) 활용신청 상태 */
+    if (req.query?.datasets !== "0") {
+      report.datasets = await datasetStatus(lawdCd, ym);
     }
   }
 
