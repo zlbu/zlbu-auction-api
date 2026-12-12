@@ -121,10 +121,16 @@ export async function track({ caseNo, court, itemNo, after, months, price }) {
   }
 
   const list = monthsFor(afterISO, months);
-  const [tradeRes, rentRes] = await Promise.all([
+  /* 전월세는 한 달치로 먼저 확인한다 — 활용신청이 안 된 키면 나머지 11번을 부르지 않는다 */
+  const [tradeRes, rentProbe] = await Promise.all([
     fetchTrades([region.code], list, 6),
-    fetchRents([region.code], list, 6)
+    fetchRents([region.code], [list[0]], 1)
   ]);
+  let rentRes = rentProbe;
+  if (rentProbe.ok && !rentProbe.errors?.length && list.length > 1) {
+    const rest = await fetchRents([region.code], list.slice(1), 6);
+    rentRes = { ok: true, items: [...rentProbe.items, ...rest.items], errors: rest.errors || [] };
+  }
 
   const dedupe = (items, keyOf) => {
     const seen = new Set();
@@ -215,7 +221,12 @@ export async function track({ caseNo, court, itemNo, after, months, price }) {
   const recent = sortDesc(tradeArea.map(toSale)).slice(0, 3);
 
   if (tradeRes.errors?.length) warnings.push("매매 실거래 조회 일부가 지연됐습니다.");
-  if (rentRes.errors?.length) warnings.push("전월세 실거래 조회 일부가 지연됐거나 활용신청이 필요합니다.");
+  const rentKeyRejected = (rentRes.errors || []).some((e) => e.code === "KEY_REJECTED");
+  if (rentKeyRejected) {
+    warnings.push("전월세 실거래는 공공데이터포털 '아파트 전월세 실거래가' 활용신청이 승인된 뒤에 채워집니다.");
+  } else if (rentRes.errors?.length) {
+    warnings.push("전월세 실거래 조회 일부가 지연됐습니다.");
+  }
 
   return {
     ok: true,
@@ -232,7 +243,8 @@ export async function track({ caseNo, court, itemNo, after, months, price }) {
       exactFloor: tradePick.exactFloor || rentPick.exactFloor,
       tradeError: tradeRes.errors?.length ? tradeRes.errors[0] : null,
       rentError: rentRes.errors?.length ? rentRes.errors[0] : null,
-      rentOk: rentRes.ok !== false && !rentRes.errors?.length,
+      rentOk: !rentKeyRejected && rentRes.ok !== false && !rentRes.errors?.length,
+      rentKeyRejected,
       warnings,
       courtError,
       updatedAt: todaySeoul()
