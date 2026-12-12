@@ -2,11 +2,12 @@
  *
  *   POST   /api/challenge
  *     { kind, round?, name, phone, teatime?, finisher?, memo?, month?, hp? }
- *     → 201 { ok:true, id, month, tailText, application:{…}, counts }
- *     서버가 id · month(한국 시간 기준 이번 달) · createdAt · fee(금액) · depositChecked:false
- *     · chartChecked:false 를 붙인다. hp(허니팟)가 채워졌거나 같은 IP 가 연달아 보내면 저장하지 않는다.
+ *     → 201 { ok:true, id, month, editToken, tailText, application:{…}, counts }
+ *     서버가 id · editToken(본인 확인용 비밀값) · month(한국 시간 기준 이번 달) · createdAt · fee(금액)
+ *     · depositChecked:false · chartChecked:false 를 붙인다. hp(허니팟)가 채워졌거나 같은 IP 가 연달아 보내면 저장하지 않는다.
+ *     같은 달에 같은 이름(「(N회)」를 뗀 기본 이름)이 이미 있으면 409 DUPLICATE_NAME 로 막는다.
  *     tailText = 방금 신청한 사람까지 넣은 이번 달 꼬리물기 글(오픈채팅방에 붙여넣는 양식 그대로).
- *       닉네임(누적회)·입완/입금/신청·참여/불참만 넣고 연락처·입금액은 넣지 않는다.
+ *       닉네임(누적회)·입완·참여/불참만 넣고 연락처·입금액은 넣지 않는다.
  *
  *   GET    /api/challenge            (공개)
  *     → { ok:true, month, counts:{ total, continue, newRetry, pause, teatime, deposit, chart }, updatedAt }
@@ -46,12 +47,14 @@
  *     sums = 신청 건마다 서버가 계산해 붙여 둔 fee(입금 예정 금액)의 월별·전체 합계.
  *     ledger = 월 정산(기존 완주자·신규·티타임·중단 환급·실수익금), people = 인원별 누적 신청·완주 횟수.
  *
- *   PATCH  /api/challenge            (관리자)
- *     { id, depositChecked?, chartChecked?, adminNote? }
- *     → { ok:true, application:{…}, counts }
+ *   PATCH  /api/challenge            (관리자 또는 본인)
+ *     { id, depositChecked?, chartChecked?, adminNote? }                       ← 관리자
+ *     { id, editToken | phone, kind?, round?, name?, phone?, teatime?, finisher?, memo? }  ← 본인 수정
+ *     → { ok:true, application:{…}, counts } / 본인 수정이면 id·editToken·tailText 도 함께
  *
- *   DELETE /api/challenge?id=…       (관리자)
- *     → { ok:true, id, counts }
+ *   DELETE /api/challenge?id=…       (관리자 또는 본인)
+ *     { id, editToken | phone }        ← 본인 취소
+ *     → { ok:true, id, month, counts }
  *
  * 저장소: Vercel Blob 비공개 스토어의 challenge/applications.json 한 파일.
  *   support/comments.json 과 같은 방식 — 매번 읽어 고쳐 쓰고, ifMatch(ETag) 로 동시 저장을 막고,
@@ -364,6 +367,26 @@ function newId() {
   return "ch" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 }
 
+/* 본인 확인용 비밀값 — 신청 응답으로 한 번만 내려주고, 수정·취소 때 대조한다.
+   공개 응답(adminView)에는 절대 넣지 않는다. */
+function newEditToken() {
+  try {
+    return "e" + crypto.randomUUID().replace(/-/g, "");
+  } catch (e) {
+    return "e" + Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  }
+}
+
+/* 비밀값 대조 — 길이가 다르면 바로 false, 같으면 모든 글자를 한 번씩 비교한다. */
+function sameSecret(given, expected) {
+  const a = String(given == null ? "" : given);
+  const b = String(expected == null ? "" : expected);
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 function feeOf(kind, round, finisher) {
   if (kind === "new") return FEE_NEW;
   if (kind === "pause") return 0;
@@ -486,6 +509,16 @@ function tailNickOf(name) {
   );
 }
 
+/* 중복 신청을 가릴 때 쓰는 기본 이름 — 「정기철(18회)」와 「정기철」을 같은 사람으로 본다.
+   회차 괄호·공백·대소문자만 털어 내고, 별명 괄호 「하니카(정혜경)」는 그대로 둔다. */
+function baseNameOf(name) {
+  return String(name == null ? "" : name)
+    .replace(/[\(\uFF08]\s*\d{1,3}\s*회\s*[\)\uFF09]/g, "")
+    .replace(/\s*\d{1,3}\s*회\s*$/g, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+}
+
 /* 신청서 이름에 적힌 누적 완주 횟수 — 「정기철(18회)」 → 18, 안 적었으면 null. */
 function tailCountOf(name) {
   const s = String(name == null ? "" : name).replace(/[\uFF10-\uFF19]/g, function (d) {
@@ -597,7 +630,7 @@ async function hallOf(store) {
 
 /* ---------- 이번 달 꼬리물기 문구 ----------
    카톡 오픈채팅방에 그대로 붙여 넣는 글. 신청 직후(POST) 서버가 만들어 함께 내려준다.
-   넣는 것: 닉네임(누적회) · 입완/입금/신청 · 참여/불참 · 명예의 전당 이름 — 꼬리물기 양식에 그대로 나가는 값만.
+   넣는 것: 닉네임(누적회) · 입완 · 참여/불참 · 명예의 전당 이름 — 꼬리물기 양식에 그대로 나가는 값만.
    넣지 않는 것: 연락처 · 입금액 · 메모 같은 개인 정보. 화면(challenge.html)의 buildTailText 와 같은 양식이다. */
 const TAIL_ORDER = ["24", "20", "12", "6", "3", "2"];
 const TAIL_LABEL = { "24": "24회 이상", "20": "20회 이상", "12": "12회 이상", "6": "6회 이상", "3": "3~5회", "2": "2~3회" };
@@ -643,12 +676,10 @@ function tailIsHall(name, flat) {
 function tailNameOf(p) {
   return p.nickname + "(" + (p.total == null ? "신규" : p.total + "회") + ")";
 }
+/* 꼬리물기 상태 — 2026-12-12 사용자 지시로 신청서를 낸 사람은 모두 「입완」으로 통일한다.
+   (예전에는 입금확인·검산도표 표시에 따라 입완/입금/신청으로 갈렸다. 그 구분은 관리자 화면에서만 본다.) */
 function tailStatusOf(p) {
-  const a = p.app;
-  if (!a) return "신청";
-  if (a.depositChecked && a.chartChecked) return "입완";
-  if (a.depositChecked) return "입금";
-  return "신청";
+  return "입완";
 }
 function tailJoinOf(p) { return (p.join === "불참" || p.join === "참여") ? p.join : "참여"; }
 
@@ -1054,8 +1085,20 @@ export async function challengeHandler(req, res) {
       });
     }
 
+    /* 같은 달 · 같은 이름은 한 번만 — 「정기철(18회)」와 「정기철」은 같은 사람으로 본다.
+       이미 낸 사람은 신청서 화면의 「수정」으로 고치거나 「취소」 후 다시 낸다. */
+    const dupBase = baseNameOf(name);
+    if (dupBase && store.items.some((c) => c.month === month && baseNameOf(c.name) === dupBase)) {
+      return sendJson(req, res, 409, {
+        ok: false,
+        code: "DUPLICATE_NAME",
+        message: "이번 달에 이미 신청된 이름입니다. 신청 완료 화면에서 「수정」하시거나 「취소」 후 다시 신청해 주세요."
+      });
+    }
+
     const item = {
       id: newId(),
+      editToken: newEditToken(),
       month,
       kind,
       round,
@@ -1119,6 +1162,7 @@ export async function challengeHandler(req, res) {
       ok: true,
       id: item.id,
       month,
+      editToken: item.editToken,
       tailText,
       application: adminView(item),
       counts: countsOf(items, month)
@@ -1266,7 +1310,9 @@ export async function challengeHandler(req, res) {
     if (!body) {
       return sendJson(req, res, 413, { ok: false, code: "BODY_TOO_LARGE", message: "보낸 내용이 너무 큽니다." });
     }
-    if (!tokenOk(req, body)) {
+    const isAdmin = tokenOk(req, body);
+    /* 명단·누적 손수정은 관리자만. 신청서 내용 수정은 본인이 editToken·연락처로 한다. */
+    if ((url.searchParams.get("people") || url.searchParams.get("roster")) && !isAdmin) {
       return sendJson(req, res, 403, { ok: false, code: "ADMIN_ONLY", message: "관리자만 고칠 수 있습니다." });
     }
 
@@ -1354,22 +1400,100 @@ export async function challengeHandler(req, res) {
     }
 
     const now = new Date().toISOString();
-    const fields = {};
     const boolish = (v) => v === true || String(v) === "true" || String(v) === "1";
+    const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+    let fields = null;
 
-    if (Object.prototype.hasOwnProperty.call(body, "depositChecked")) {
-      fields.depositChecked = boolish(body.depositChecked);
-      fields.depositCheckedAt = fields.depositChecked ? now : null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, "chartChecked")) {
-      fields.chartChecked = boolish(body.chartChecked);
-      fields.chartCheckedAt = fields.chartChecked ? now : null;
-    }
-    if (Object.prototype.hasOwnProperty.call(body, "adminNote")) {
-      fields.adminNote = cleanText(body.adminNote, MAX_MEMO);
-    }
-    if (!Object.keys(fields).length) {
-      return sendJson(req, res, 400, { ok: false, code: "NOTHING_TO_UPDATE", message: "고칠 내용이 없습니다." });
+    if (isAdmin) {
+      /* 관리자 — 입금확인·검산도표·메모만 고친다(신청서 내용은 그대로). */
+      fields = {};
+      if (has("depositChecked")) {
+        fields.depositChecked = boolish(body.depositChecked);
+        fields.depositCheckedAt = fields.depositChecked ? now : null;
+      }
+      if (has("chartChecked")) {
+        fields.chartChecked = boolish(body.chartChecked);
+        fields.chartCheckedAt = fields.chartChecked ? now : null;
+      }
+      if (has("adminNote")) {
+        fields.adminNote = cleanText(body.adminNote, MAX_MEMO);
+      }
+      if (!Object.keys(fields).length) {
+        return sendJson(req, res, 400, { ok: false, code: "NOTHING_TO_UPDATE", message: "고칠 내용이 없습니다." });
+      }
+    } else {
+      /* 본인 수정 — 신청할 때 받은 editToken(권장) 또는 신청서에 적은 연락처로 확인한다.
+         타인이 남의 신청을 임의로 고치지 못하게 이 두 가지 중 하나를 반드시 맞춰야 한다. */
+      const ownerToken = String(body.editToken || "").trim();
+      const ownerPhone = normalizePhone(body.phone || "");
+      const tokenHit = sameSecret(ownerToken, target.editToken);
+      const phoneHit = !!ownerPhone && normalizePhone(target.phone) === ownerPhone;
+      if (!tokenHit && !phoneHit) {
+        return sendJson(req, res, 403, {
+          ok: false,
+          code: "OWNER_ONLY",
+          message: "본인 신청만 수정할 수 있습니다. 신청할 때 쓰신 연락처를 적어 주세요."
+        });
+      }
+
+      const kind = KINDS.has(String(body.kind || "").trim()) ? String(body.kind).trim() : target.kind;
+      let round = "";
+      if (kind === "continue" || kind === "pause") {
+        /* 회차를 안 보냈으면 원래 값을 그대로 둔다(메모만 고치는 경우 등). */
+        const rawRound = has("round") ? String(body.round || "").trim() : (target.kind === kind ? String(target.round || "") : "");
+        if (!ROUNDS.has(rawRound)) {
+          return sendJson(req, res, 400, { ok: false, code: "ROUND_REQUIRED", message: "완주 회차 구간을 골라 주세요." });
+        }
+        round = rawRound;
+      }
+
+      const name = cleanText(has("name") ? body.name : target.name, MAX_NAME);
+      if (!name) {
+        return sendJson(req, res, 400, { ok: false, code: "NAME_REQUIRED", message: "이름(닉네임)을 적어 주세요." });
+      }
+      const phone = normalizePhone(has("phone") ? body.phone : target.phone);
+      if (!phone) {
+        return sendJson(req, res, 400, { ok: false, code: "PHONE_INVALID", message: "연락처를 010-0000-0000 형식으로 적어 주세요." });
+      }
+      const memo = has("memo") ? cleanText(body.memo, MAX_MEMO) : String(target.memo || "");
+
+      let teatime = false;
+      let finisher = null;
+      if (kind === "teatime") {
+        teatime = true;
+        const f = has("finisher") ? body.finisher : target.finisher;
+        if (f === true || String(f) === "true" || String(f) === "1") finisher = true;
+        else if (f === false || String(f) === "false" || String(f) === "0") finisher = false;
+        else {
+          return sendJson(req, res, 400, { ok: false, code: "FINISHER_REQUIRED", message: "완주자이신지 골라 주세요. 완주자는 티타임이 무료입니다." });
+        }
+      } else {
+        teatime = has("teatime") ? boolish(body.teatime) : !!target.teatime;
+      }
+
+      /* 이름을 바꿨는데 같은 달에 이미 그 이름이 있으면 저장하지 않는다(본인 건은 빼고 센다). */
+      const ownerBase = baseNameOf(name);
+      if (ownerBase && store.items.some((c) => c.id !== id && c.month === target.month && baseNameOf(c.name) === ownerBase)) {
+        return sendJson(req, res, 409, {
+          ok: false,
+          code: "DUPLICATE_NAME",
+          message: "이번 달에 이미 신청된 이름입니다. 다른 이름으로 고치거나 기존 신청을 취소해 주세요."
+        });
+      }
+
+      fields = {
+        kind,
+        round,
+        name,
+        phone,
+        teatime,
+        finisher,
+        fee: feeOf(kind, round, finisher),
+        memo,
+        updatedAt: now
+      };
+      /* 닉네임이 바뀌면 예전 카페 점검 결과는 그 사람 것이 아니다 — 지운다. */
+      if (baseNameOf(name) !== baseNameOf(target.name)) fields.cafe = null;
     }
 
     const applyTo = (list) => list.map((c) => (c.id === id ? { ...c, ...fields } : c));
@@ -1392,19 +1516,35 @@ export async function challengeHandler(req, res) {
     }
 
     const updated = items.find((c) => c.id === id);
+
+    /* 본인 수정이면 고친 내용이 반영된 이번 달 꼬리물기를 함께 돌려준다 — 완료 화면의 공유 버튼이 바로 쓴다. */
+    let tailText = "";
+    if (!isAdmin) {
+      try {
+        tailText = await tailTextFor(items, updated.month);
+      } catch (err) {
+        tailText = "";
+        console.error("[challenge] tail text failed:", err && err.name + ": " + err.message);
+      }
+    }
+
     return sendJson(req, res, 200, {
       ok: true,
+      id: updated.id,
+      month: updated.month,
+      ...(isAdmin ? {} : { editToken: updated.editToken, tailText }),
       application: adminView(updated),
-      counts: countsOf(items, updated && updated.month)
+      counts: countsOf(items, updated.month)
     });
   }
 
-  /* ---------- 관리자 삭제 ---------- */
+  /* ---------- 삭제 (관리자 또는 본인 취소) ---------- */
   if (req.method === "DELETE") {
-    const body = initBody(req) || {};
-    if (!tokenOk(req, body)) {
-      return sendJson(req, res, 403, { ok: false, code: "ADMIN_ONLY", message: "관리자만 삭제할 수 있습니다." });
+    if (!originOk(req)) {
+      return sendJson(req, res, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED", message: "허용되지 않은 곳에서 온 요청입니다." });
     }
+    const body = initBody(req) || {};
+    const isAdmin = tokenOk(req, body);
     const id = String(url.searchParams.get("id") || body.id || "").trim();
     if (!id) {
       return sendJson(req, res, 400, { ok: false, code: "ID_REQUIRED", message: "삭제할 신청 id 가 없습니다." });
@@ -1414,11 +1554,27 @@ export async function challengeHandler(req, res) {
     if (!store.ok) {
       return sendJson(req, res, 503, { ok: false, code: "STORE_UNAVAILABLE", message: "신청서 저장소에 잠시 연결하지 못했습니다." });
     }
-    const items = store.items.filter((c) => c.id !== id);
-    if (items.length === store.items.length) {
+    const target = store.items.find((c) => c.id === id);
+    if (!target) {
       return sendJson(req, res, 404, { ok: false, code: "NOT_FOUND", message: "이미 지워졌거나 없는 신청입니다." });
     }
 
+    if (!isAdmin) {
+      /* 본인 취소 — 신청할 때 받은 editToken(권장) 또는 신청서에 적은 연락처로 확인한다. */
+      const ownerToken = String(body.editToken || "").trim();
+      const ownerPhone = normalizePhone(body.phone || "");
+      const tokenHit = sameSecret(ownerToken, target.editToken);
+      const phoneHit = !!ownerPhone && normalizePhone(target.phone) === ownerPhone;
+      if (!tokenHit && !phoneHit) {
+        return sendJson(req, res, 403, {
+          ok: false,
+          code: "OWNER_ONLY",
+          message: "본인 신청만 취소할 수 있습니다. 신청할 때 쓰신 연락처를 적어 주세요."
+        });
+      }
+    }
+
+    const items = store.items.filter((c) => c.id !== id);
     try {
       await writeStore(items, store.etag);
     } catch (err) {
@@ -1433,7 +1589,9 @@ export async function challengeHandler(req, res) {
       }
     }
 
-    return sendJson(req, res, 200, { ok: true, id, counts: countsOf(items, kstMonth()) });
+    /* 명단·누적(?people=1)은 신청 기록에서 그때그때 다시 만들므로, 이 건이 빠지면
+       이번 달 명단에서도 함께 빠진다. 관리자가 손으로 고친 누적값은 사람별 값이라 건드리지 않는다. */
+    return sendJson(req, res, 200, { ok: true, id, month: target.month, counts: countsOf(items, target.month) });
   }
 
   return sendJson(req, res, 405, {
