@@ -186,6 +186,16 @@ function seqOf(entry, index) {
   return Number.isFinite(n) && n > 0 ? n : index + 1;
 }
 
+/** "101동 10층1007호" 같은 물건 표기에서 동·층만 골라 낸다 (물건번호별 구분·추적에 쓴다) */
+function floorOfText(text) {
+  const m = String(text || "").match(/(\d{1,3})\s*층/);
+  return m ? Number(m[1]) : null;
+}
+function dongOfText(text) {
+  const m = String(text || "").match(/(\d{1,4})\s*동(?![가-힣])/);
+  return m ? m[1].replace(/^0+(?=.)/, "") : "";
+}
+
 /**
  * 사건 응답의 물건 목록 — 물건번호로 경매물건(감정가·최저가·기일)과 기일내역(유찰 등)을 짝지어 돌려준다.
  * 한 사건에 물건이 여러 개면 물건마다 한 항목이다.
@@ -259,6 +269,8 @@ export function extractCaseInfo(raw, itemNo = 1) {
       useName: USAGE_CODES[String(g.auctnGdsUsgCd || "").padStart(2, "0")] || "",
       address: o.userSt || "",
       building: [o.bldNm, o.bldDtlDts].filter(Boolean).join(" "),
+      floor: floorOfText(o.bldDtlDts || o.userSt),
+      dong: dongOfText(o.bldDtlDts || o.userSt),
       appraisal: Number(g.aeeEvlAmt) || 0,
       minPrice: minPriceOf(g),
       saleDate: ymd(g.dspslDxdyYmd),
@@ -290,6 +302,8 @@ export function extractCaseInfo(raw, itemNo = 1) {
       address: obj.userSt || "",
       road,
       building,
+      floor: floorOfText(obj.bldDtlDts || obj.userSt),
+      dong: dongOfText(obj.bldDtlDts || obj.userSt),
       buildingName: obj.bldNm || "",
       useName: USAGE_CODES[String(gds.auctnGdsUsgCd || "").padStart(2, "0")] || "",
       listType: obj.auctnLstNm || "",

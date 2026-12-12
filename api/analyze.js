@@ -8,7 +8,7 @@
 import { handlePreflight, sendJson } from "./_lib/http.js";
 import { analyze } from "./_lib/analyze.js";
 import { track } from "./_lib/track.js";
-import { normalizeCaseNo } from "./_lib/case.js";
+import { normalizeCaseNo, splitItemSuffix } from "./_lib/case.js";
 import { searchOnbid, gongmaeReport, onbidProbe, looksLikeCltrMngNo } from "./_lib/onbid.js";
 
 export default async function handler(req, res) {
@@ -30,12 +30,24 @@ export default async function handler(req, res) {
     return handleGongmae(req, res, params);
   }
 
+  /* 물건번호 — "2026타경219-2"처럼 사건번호에 붙은 접미사가 먼저, 없으면 itemNo 파라미터 */
+  const caseInput = String(params.caseNo || params.case || "").trim();
+  const caseSplit = splitItemSuffix(caseInput);
+  const paramItemNo =
+    parseInt(
+      String(
+        params.itemNo != null ? params.itemNo : params.objNo != null ? params.objNo : params.item || ""
+      ).replace(/[^0-9]/g, ""),
+      10
+    ) || 0;
+  const wantItemNo = caseSplit.itemNo || paramItemNo || 1;
+
   /* ---------------- 낙찰 후 물건 추적 (국토부 매매·전월세) ----------------
      검산도표가 낙찰/매각 뒤 같은 단지·평형·층의 매매와 전월세 계약을 다시 받아 갑니다.
-     kind=track&caseNo=2025타경57285&court=…&itemNo=1&after=2026-11-03&price=3200 */
+     kind=track&caseNo=2025타경57285&court=…&itemNo=1&after=2026-11-03&price=3200
+     물건번호는 "2025타경57285-2" · "물건 2" · itemNo=2 어느 쪽으로 넣어도 같게 봅니다. */
   if (kind === "track") {
-    const raw = String(params.caseNo || params.case || "").trim();
-    const cn = raw ? normalizeCaseNo(raw) : "";
+    const cn = caseSplit.caseNo ? normalizeCaseNo(caseSplit.caseNo) : "";
     if (!cn) {
       return sendJson(req, res, 400, {
         ok: false,
@@ -47,7 +59,7 @@ export default async function handler(req, res) {
       const result = await track({
         caseNo: cn,
         court: String(params.court || "").trim(),
-        itemNo: params.itemNo || params.objNo || params.item || "",
+        itemNo: wantItemNo,
         after: params.after || params.from || "",
         months: params.months || "",
         price: params.price || params.actual || ""
@@ -63,7 +75,7 @@ export default async function handler(req, res) {
     }
   }
 
-  const caseNoRaw = String(params.caseNo || params.case || "").trim();
+  const caseNoRaw = caseSplit.caseNo;
   if (!caseNoRaw) {
     return sendJson(req, res, 400, {
       ok: false,
@@ -85,7 +97,7 @@ export default async function handler(req, res) {
     const result = await analyze({
       caseNo,
       court: String(params.court || "").trim(),
-      itemNo: params.itemNo || params.objNo || params.item || "",
+      itemNo: wantItemNo,
       address: String(params.address || "").trim(),
       aptName: String(params.aptName || params.name || "").trim(),
       area: params.area || params.size || "",

@@ -9,8 +9,9 @@ export function normalizeCaseNo(input) {
 }
 
 /**
- * "2024타경6934-2" · "2024타경6934 물건2" · "2024타경6934 2번" 처럼 뒤에 붙은 물건번호를 떼어 낸다.
- * 접미사가 없으면 itemNo 는 0. (analyze.js 클라이언트의 splitItemSuffix 와 같은 규칙)
+ * "2024타경6934-2" · "2024타경6934(2)" · "2024타경6934 물건2" · "2024타경6934 물건번호 2번" · "2024타경6934 2번"
+ * 처럼 뒤에 붙은 물건번호를 떼어 낸다.
+ * 접미사가 없으면 itemNo 는 0. (analyze/property/track 이 같은 규칙을 쓴다)
  */
 export function splitItemSuffix(input) {
   const s = String(input == null ? "" : input)
@@ -18,17 +19,20 @@ export function splitItemSuffix(input) {
     .trim();
   if (!s) return { caseNo: s, itemNo: 0 };
 
-  let m = s.match(/^(.*?)\s*물건\s*(\d{1,3})\s*번?$/);
-  if (m) return { caseNo: m[1].trim(), itemNo: parseInt(m[2], 10) || 0 };
+  /* 사건번호가 이미 확실한 앞부분일 때만 접미사를 물건번호로 본다
+     — "2025-57285" 의 -57285 를 물건번호로 잘못 떼지 않도록 */
+  const sureEnough = (base) =>
+    /타\s*경/.test(base) || /^(19|20)\d{2}\D+\d+/.test(base.replace(/\s+/g, "")) || base.replace(/\D/g, "").length >= 7;
+
+  let m = s.match(/^(.*?)\s*물건\s*번?호?\s*[-–_#·]?\s*(\d{1,3})\s*번?$/);
+  if (m && m[1] && sureEnough(m[1])) return { caseNo: m[1].trim(), itemNo: parseInt(m[2], 10) || 0 };
+
+  m = s.match(/^(.*?[\d타경\)\]])\s*[\(\[]\s*(\d{1,3})\s*[\)\]]\s*$/);
+  if (m && sureEnough(m[1])) return { caseNo: m[1].trim(), itemNo: parseInt(m[2], 10) || 0 };
 
   m = s.match(/^(.*?[\d타경])\s*[-–_#·]\s*(\d{1,3})\s*번?$/);
-  if (m) {
-    const base = m[1].trim();
-    /* "2025-6271" 의 -6271 을 물건번호로 잘못 떼지 않도록 기준을 둔다 */
-    if (/타\s*경/.test(base) || base.replace(/\D/g, "").length >= 7) {
-      return { caseNo: base, itemNo: parseInt(m[2], 10) || 0 };
-    }
-  }
+  if (m && sureEnough(m[1])) return { caseNo: m[1].trim(), itemNo: parseInt(m[2], 10) || 0 };
+
   return { caseNo: s, itemNo: 0 };
 }
 

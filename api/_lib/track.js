@@ -78,6 +78,19 @@ export async function track({ caseNo, court, itemNo, after, months, price }) {
     const found = await searchCase({ courtName: court, caseNo });
     if (found.ok) {
       const extracted = extractCaseInfo(found.raw, itemNo || 1);
+      /* 없는 물건번호 — 화면이 안내하고 1번으로 슬쩍 바꿔 부르지 않는다 */
+      if (!extracted.itemFound && extracted.itemCount > 0) {
+        return {
+          ok: false,
+          kind: "track",
+          code: "ITEM_NOT_FOUND",
+          message: `이 사건은 물건 ${extracted.itemCount}개입니다. 물건번호 ${itemNo}번은 없습니다 — 1~${extracted.itemCount}번 중에서 골라 주세요.`,
+          caseNo,
+          court: extracted.info?.court || court,
+          itemNo,
+          items: extracted.items
+        };
+      }
       info = extracted.info;
     } else {
       courtError = { code: found.code, message: found.message || "" };
@@ -98,6 +111,8 @@ export async function track({ caseNo, court, itemNo, after, months, price }) {
     kind: "track",
     item: {
       caseNo: info?.caseNo || caseNo,
+      objNo: info?.objNo || 0,
+      itemCount: info?.itemCount || 0,
       court: info?.court || court || "",
       name: aptName,
       address,

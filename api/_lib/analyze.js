@@ -120,7 +120,7 @@ export async function analyze(input) {
     if (courtResult.ok) {
       const extracted = extractCaseInfo(courtResult.raw, itemNo || 1);
       courtItems = extracted.items || [];
-      if (!extracted.itemFound) {
+      if (!extracted.itemFound && extracted.itemCount > 0) {
         /* 물건번호가 틀림 — 화면이 물건 선택지를 보여 줄 수 있게 목록을 같이 돌려 준다 */
         return {
           ok: false,
