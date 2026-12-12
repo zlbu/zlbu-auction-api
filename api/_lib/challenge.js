@@ -17,6 +17,16 @@
  *     월별 게시판은 5분 캐시. 판정: 15건 이상 + 검산도표 = done(지속·환급 가능),
  *     글은 있는데 모자람 = progress(재도전 10만), 글 없음 = none(신규 10만).
  *
+ *   GET    /api/challenge?admin=1&roster=1   (관리자)
+ *     → { ok:true, roster:{ v, source:{month,round,file,sheet}, hall:[…], hallAlias:[[…]],
+ *          bands:{ "24":[…], "20":[…], "12":[…], "6":[…], "3":[…], "2":[…] }, new:[…], pause:[…] } | null }
+ *     오픈채팅방 「꼬리물기」 명단 — 누적 장부에서 옮긴 등급별 명단. 공개 응답에는 절대 넣지 않고
+ *     관리자 열쇠를 확인한 뒤에만 돌려준다. 저장소: Vercel Blob 비공개 challenge/tail-roster.json.
+ *
+ *   PUT    /api/challenge?roster=1    (관리자)
+ *     { roster:{…} }  → { ok:true, roster:{…} }
+ *     장부(xlsx)를 새로 옮겼을 때 명단을 갈아 끼운다. 관리자 열쇠가 없으면 403.
+ *
  *   GET    /api/challenge?admin=1    (관리자: 헤더 x-admin-token 또는 ?token=)
  *     → { ok:true, month?, counts, sums:{ overall:{count,fee,feePaid}, byMonth:{…} }, months:[…], items:[…] }
  *     ?month=2026-12 · ?kind=continue · ?q=이름/전화 끝자리 로 거른다.
@@ -46,6 +56,7 @@ import { put, get } from "@vercel/blob";
 import { handlePreflight, sendJson, fetchJson } from "./http.js";
 
 const STORE_PATH = "challenge/applications.json";
+const ROSTER_PATH = "challenge/tail-roster.json";
 const STORE_VERSION = 1;
 const MAX_KEEP = 20000;   /* 사실상 영구 보관 — 넘어가면 오래된 것부터 정리(100건/월이면 16년분) */
 
@@ -394,6 +405,32 @@ async function writeStore(items, etag) {
   });
 }
 
+/* 꼬리물기 명단 — 누적 장부에서 옮긴 등급별 명단(비공개 Blob). 없으면 null. */
+async function readRoster() {
+  try {
+    const result = await get(ROSTER_PATH, { access: "private", useCache: false });
+    if (!result || result.statusCode !== 200 || !result.stream) return null;
+    const text = await new Response(result.stream).text();
+    const data = JSON.parse(text);
+    if (!data || typeof data !== "object" || !data.bands) return null;
+    return data;
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    console.error("[challenge] roster read failed:", err && err.name + ": " + err.message);
+    return null;
+  }
+}
+
+async function writeRoster(roster) {
+  return put(ROSTER_PATH, JSON.stringify(roster), {
+    access: "private",
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: "application/json",
+    cacheControlMaxAge: 0
+  });
+}
+
 function adminToken() {
   return String(process.env.SUPPORT_ADMIN_TOKEN || "zlbu").trim();
 }
@@ -736,8 +773,20 @@ export async function challengeHandler(req, res) {
     });
   }
 
-  /* ---------- 조회 (공개 집계 / 관리자 목록) ---------- */
+  /* ---------- 조회 (공개 집계 / 관리자 목록 / 꼬리물기 명단) ---------- */
   if (req.method === "GET") {
+    /* 꼬리물기 명단 — 관리자만. 이름이 들어 있어 공개 집계에는 절대 섞지 않는다. */
+    if (url.searchParams.get("roster")) {
+      if (!tokenOk(req, null)) {
+        return sendJson(req, res, 403, {
+          ok: false,
+          code: "ADMIN_ONLY",
+          message: "관리자만 꼬리물기 명단을 볼 수 있습니다."
+        });
+      }
+      const roster = await readRoster();
+      return sendJson(req, res, 200, { ok: true, has: !!roster, roster: roster });
+    }
     /* 완주 점검 — 요청한 닉네임 하나의 글 수·검산도표 여부·판정만 돌려준다. */
     if (url.searchParams.get("check")) {
       const nickname = cleanText(url.searchParams.get("nickname") || url.searchParams.get("name") || "", MAX_NAME);
@@ -853,6 +902,29 @@ export async function challengeHandler(req, res) {
     }
     if (!tokenOk(req, body)) {
       return sendJson(req, res, 403, { ok: false, code: "ADMIN_ONLY", message: "관리자만 고칠 수 있습니다." });
+    }
+
+    /* 꼬리물기 명단 갈아 끼우기 — 장부에서 새로 옮긴 명단을 넣는다. */
+    if (url.searchParams.get("roster")) {
+      const roster = body && (body.roster || null);
+      if (!roster || typeof roster !== "object" || !roster.bands || typeof roster.bands !== "object") {
+        return sendJson(req, res, 400, {
+          ok: false,
+          code: "ROSTER_REQUIRED",
+          message: "명단(bands)이 없습니다."
+        });
+      }
+      const json = JSON.stringify(roster);
+      if (json.length > 200000) {
+        return sendJson(req, res, 413, { ok: false, code: "ROSTER_TOO_LARGE", message: "명단이 너무 큽니다." });
+      }
+      try {
+        await writeRoster(roster);
+      } catch (err) {
+        console.error("[challenge] roster write failed:", err && err.name + ": " + err.message);
+        return sendJson(req, res, 502, { ok: false, code: "SAVE_FAILED", message: "명단을 저장하지 못했습니다." });
+      }
+      return sendJson(req, res, 200, { ok: true, round: (roster.source && roster.source.round) || null, roster: roster });
     }
 
     const id = String(body.id || url.searchParams.get("id") || "").trim();
