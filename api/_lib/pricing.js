@@ -194,16 +194,6 @@ export async function priceContext(input = {}) {
   const subject = matchSubjectTrades(dedupeTrades(subjectRes.items), { aptName, umdNm, jibun, area });
   result.matched = subject.matched;
 
-  result.trades = sortDesc(subject.matched)
-    .slice(0, 5)
-    .map((it) => ({
-      date: dealDate(it),
-      price: formatWon(it.price),
-      area: formatArea(it.area),
-      floor: it.floor || null,
-      apt: it.aptNm || ""
-    }));
-
   /* 전용면적을 모를 때는 같은 단지(가능하면 같은 동) 실제 거래의 대표 면적을 기준으로 삼는다. */
   if (!area && subject.matched.length) {
     const inferred = inferAreaFromTrades(subject.matched, { dong: dongOf(address) });
@@ -214,6 +204,20 @@ export async function priceContext(input = {}) {
       result.areaSource = areaSource;
     }
   }
+
+  /* 최근 계약 5건 — 물건 평형(면적)과 같은 계약을 먼저 보여 준다(다른 평형으로 물건값을 오해하지 않게). */
+  const sameAreaTrades = area
+    ? subject.matched.filter((it) => it.area && similarArea(it.area, area, 0.1, 4))
+    : [];
+  result.trades = sortDesc(sameAreaTrades.length >= 2 ? sameAreaTrades : subject.matched)
+    .slice(0, 5)
+    .map((it) => ({
+      date: dealDate(it),
+      price: formatWon(it.price),
+      area: formatArea(it.area),
+      floor: it.floor || null,
+      apt: it.aptNm || ""
+    }));
 
   const cutoffKey = months12[months12.length - 1];
   result.volume12m = subject.matched.filter((it) => {
