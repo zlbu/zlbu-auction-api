@@ -297,6 +297,8 @@ export async function analyze(input) {
     caseNo: courtInfo?.caseNo || caseNo,
     objNo: courtInfo?.objNo || 0,
     itemCount: courtInfo?.itemCount || 0,
+    floor: courtInfo?.floor ?? null,
+    dong: courtInfo?.dong || "",
     court: courtInfo?.court || input.court || "",
     name: aptName || courtInfo?.building || courtInfo?.listType || "",
     status: statusText,
