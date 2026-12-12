@@ -17,6 +17,9 @@ export const TOKEN_DAYS = 30;
 export const BOOKS = {
   gyeongmae: { title: "경매근육", price: 7000, file: "gyeongmae.pdf.enc", pages: 261 },
   imdae: { title: "임대근육", price: 7000, file: "imdae.pdf.enc", pages: 244 },
+  /* 2026-12-11 교보 eBook E000013942406 등록완료(판매중, 12,000원) — 서울 25개 구 도보 답사기.
+     허브 판매본은 교보에 올린 것과 같은 PDF(표지 포함 229쪽, 17.56MB)다. */
+  seoul: { title: "서울 서울 서울", price: 7000, file: "seoul.pdf.enc", pages: 229 },
   am: { title: "아무것도 아닌 암(앎)", price: 7000, file: "am.pdf.enc", pages: 361 },
   "1eok": { title: "1억 근육", price: 7000, file: "1eok.pdf.enc", pages: 296 },
   /* 2026-12-08 만든 30쪽 실전 핸드북 — 단권 3,000원(표지 포함 30쪽) */

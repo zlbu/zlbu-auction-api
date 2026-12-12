@@ -64,5 +64,13 @@
     "blobBytes": 367593,
     "kind": "zip",
     "sha256": "e93669cea4a8c086bb841c56bb41e14174b1c0fcfcc51d23cb9df981b1240cba"
+  },
+  "seoul": {
+    "title": "서울 서울 서울",
+    "pages": 229,
+    "bytes": 18407497,
+    "blob": "seoul.pdf.enc",
+    "blobBytes": 18407525,
+    "sha256": "0759739c7166200ca733a3e0c6a5e1e44ecde111f98e4297b4922d55c71ea8ec"
   }
 }
