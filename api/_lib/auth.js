@@ -529,6 +529,17 @@ async function stats(req, res) {
   }
   out.recent.sort((a, b) => String(b.lastLoginAt).localeCompare(String(a.lastLoginAt)));
   out.recent = out.recent.slice(0, 20);
+
+  /* 동기화 문서가 실제로 쌓이는지 — Blob 목록의 uploadedAt 만 본다(파일 안 읽음) */
+  out.sync = { docs: 0, latest: null };
+  try {
+    const page = await m.list({ prefix: "auth/sync/", limit: 1000 });
+    const blobs = page.blobs || [];
+    out.sync.docs = blobs.length;
+    out.sync.latest = blobs.reduce((acc, b) => (!acc || String(b.uploadedAt) > acc ? String(b.uploadedAt) : acc), null);
+  } catch (e) {
+    out.sync.error = String(e && e.message);
+  }
   return sendJson(req, res, 200, { ok: true, stats: out });
 }
 
