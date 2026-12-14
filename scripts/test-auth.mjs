@@ -75,6 +75,12 @@ check("callback error reason", /login=error/.test(cb.headers.location || ""), cb
 const nf = await call({ url: "/api/support-comments?api=auth&p=nope" });
 check("unknown route 404", nf.status === 404, nf.status);
 
+/* CORS 사전요청 — 허브가 Authorization 헤더를 붙여 부르므로 preflight 에도 허용 헤더가 있어야 한다 */
+const pre = await call({ url: "/api/support-comments?api=auth&p=me", method: "OPTIONS", headers: { origin: "https://zlbu.github.io" } });
+check("preflight 204", pre.status === 204, pre.status);
+check("preflight allows origin", pre.headers["access-control-allow-origin"] === "https://zlbu.github.io", pre.headers["access-control-allow-origin"]);
+check("preflight allows Authorization", /authorization/i.test(pre.headers["access-control-allow-headers"] || ""), pre.headers["access-control-allow-headers"]);
+
 const fails = results.filter((r) => !r.ok);
 console.log(results.map((r) => (r.ok ? "✓ " : "✗ ") + r.name + (r.ok ? "" : " → " + r.detail)).join("\n"));
 console.log(fails.length ? `\n${fails.length} FAILED` : "\nALL PASS");

@@ -28,7 +28,7 @@
  */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { sendJson } from "./http.js";
+import { handlePreflight, sendJson } from "./http.js";
 
 const DEFAULT_API_BASE = "https://zlbu-auction-api.vercel.app";
 const DEFAULT_HUB_URL = "https://zlbu.github.io/zlbu/";
@@ -538,6 +538,9 @@ export async function authHandler(req, res) {
   const route = param(req, "p") || "status";
 
   if (req.method === "OPTIONS") {
+    /* CORS 사전요청 — 허브(zlbu.github.io)가 Authorization 헤더를 붙여 부르므로
+       여기서 허용 헤더까지 내려야 실제 GET/POST 가 통과한다. */
+    if (handlePreflight(req, res)) return;
     res.statusCode = 204;
     return res.end();
   }
