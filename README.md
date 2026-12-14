@@ -28,6 +28,13 @@ Vercel Node.js 서버리스 · 서울 리전(`icn1`) · 무료(Hobby) 플랜.
 | `GET/POST/PATCH/DELETE /api/challenge` | 물건검색 챌린지 신청 접수·공개 집계·관리자 목록/입완·검산 토글/삭제 |
 | `GET /api/interior-vendor` | 인테리어 문의 — 물건지 지역·공종에 맞는 업체 **1곳**만 반환 |
 | `POST /api/book-return` · `GET /api/book-download` | 전자책 결제 확인 → 다운로드 토큰 → PDF(암호문 보관) |
+| `GET /api/auth/status` | 카카오·구글 로그인 사용 가능 여부(허브가 버튼을 열 때) |
+| `GET /api/auth/kakao` · `GET /api/auth/kakao/callback` | 카카오 간편 로그인 시작·복귀(302 → 허브) |
+| `GET /api/auth/google` · `GET /api/auth/google/callback` | 구글 간편 로그인 시작·복귀(302 → 허브) |
+| `GET /api/auth/me` | 지금 세션의 프로필(`Authorization: Bearer <토큰>`) |
+| `GET/POST /api/auth/sync` | 찜·메모 등 기기 동기화 — 키별 최신 시각 승리 병합 |
+| `POST /api/auth/logout` | (토큰은 브라우저가 지운다) 확인 응답 |
+| `GET /api/auth/stats` | 관리자 — 회원 수·최근 로그인·동기화 문서(`X-Admin-Token`) |
 
 ### `/api/analyze?kind=gongmae` — 온비드 공매
 
@@ -142,7 +149,12 @@ GET  /api/analyze?kind=gongmae&probe=1             → 키·목록·상세 점�
 | `LOAN_AGENTS_B64` | 대출상담 O | 담당 대출상담사 명단(지역별 이름·전화·비고). JSON 을 gzip 압축한 뒤 base64 로 인코딩한 값 — 저장소에는 두지 않는다. |
 | `INTERIOR_VENDORS_B64` | - | 인테리어 업체DB 비상용. Vercel Blob(`interior/vendors.json`)을 못 읽을 때만 쓴다. 같은 방식(gzip+base64)이다. |
 | `SUPPORT_ADMIN_TOKEN` | - | 응원 댓글 삭제 비밀값. 없으면 `zlbu`(support.html 의 `?admin=zlbu` 화면과 같은 값). |
-| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글·챌린지 신청 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
+| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | 응원 댓글·챌린지 신청·로그인 동기화 O | Vercel Blob 스토어 `zlbu-support`(비공개, icn1) 연결 시 자동 생성. |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | 구글 로그인 O | Google Cloud `zlbu-hub` 프로젝트의 OAuth 웹 클라이언트 |
+| `KAKAO_CLIENT_ID` / `KAKAO_CLIENT_SECRET` | 카카오 로그인 O | Kakao Developers 앱 `즐부 허브`(1693270)의 REST API 키·클라이언트 시크릿(카카오 로그인용) |
+| `AUTH_SECRET` | 로그인 O | 세션 토큰 서명 열쇠(32바이트 이상 난수). 바꾸면 기존 로그인이 모두 풀린다 |
+| `ADMIN_TOKEN` | - | `/api/auth/stats`(회원 수) 열쇠 |
+| `HUB_URL` | - | 로그인 후 돌아갈 허브 주소(기본 `https://zlbu.github.io/zlbu/`) |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
 
@@ -289,6 +301,40 @@ books.html  ──POST /api/payapp { items:["gyeongmae","imdae"], phone }──�
 - PDF 는 저장소에 **암호문**(`private/books/*.enc`, AES-256-GCM)으로만 두고, 결제가 확인된 요청에만 풀어서 보냅니다. 파일을 다시 잠글 때는 `node scripts/build-book-blobs.mjs <pdf폴더>`.
 - 토큰·파일 열쇠는 환경변수 `BOOK_KEY` 로 만듭니다. **없으면 저장소에 공개된 기본값**을 쓰므로, 운영에서는 `BOOK_KEY` 를 넣고 블롭을 다시 만드세요(키를 바꾸면 예전 블롭은 풀리지 않습니다).
 - 흐름 전체는 서버 없이 검증할 수 있습니다: `node scripts/test-flow.mjs <pdf폴더>` (40개 확인).
+
+## 로그인·기기 동기화 (`/api/auth/*`)
+
+즐부 허브 상단의 「로그인」 버튼(`auth.js`)이 씁니다. 카카오·구글 OAuth 로 회원을 받고,
+찜·메모를 계정에 붙여 다른 기기에서도 이어지게 합니다. 로그인하지 않은 사람은 예전처럼
+이 기기(localStorage)에만 저장되어 아무 것도 달라지지 않습니다.
+
+```
+GET  /api/auth/status                       { providers:{google,kakao}, store }
+GET  /api/auth/kakao  → /api/auth/kakao/callback      302 → {HUB_URL}?login=ok#t=<토큰>
+GET  /api/auth/google → /api/auth/google/callback     302 → {HUB_URL}?login=ok#t=<토큰>
+GET  /api/auth/me       Authorization: Bearer <토큰>  → { user:{uid,provider,name,email,picture} }
+GET  /api/auth/sync     Authorization: Bearer <토큰>  → { docs:{키:{v,t}}, updatedAt }
+POST /api/auth/sync     { docs:{키:{v,t}} }            → 키별로 t 가 더 큰 쪽만 저장(지우기는 v:null)
+GET  /api/auth/stats    X-Admin-Token: <ADMIN_TOKEN>  → 회원 수·최근 로그인·동기화 문서 수
+```
+
+- **함수 12개 한도**: Hobby 플랜이라 새 함수 파일을 만들지 않는다. `vercel.json` 의 rewrite 로
+  `/api/auth/*` → `/api/support-comments?api=auth&p=…` 에 연결하고 `api/_lib/auth.js` 가 받는다
+  (`/api/challenge` 와 같은 방식). rewrite 는 원래 쿼리(`code`·`state`)를 그대로 넘긴다.
+- **세션**: 서버에 저장하지 않는다. `AUTH_SECRET` 으로 서명한 토큰(30일)을 콜백에서 허브로
+  넘기고(주소 조각 `#t=…` — 서버 로그에 안 남음), 허브가 localStorage 에 두고 `Bearer` 로 보낸다.
+  비밀번호는 받지 않는다.
+- **저장소**: Vercel Blob 비공개 스토어의 `auth/users/<uid>.json`(프로필·마지막 로그인·횟수),
+  `auth/sync/<uid>.json`(동기화 문서). `uid = sha256(provider:제공자 회원번호)[:24]` — 이메일을 저장 키로 쓰지 않는다.
+- **CSRF**: 로그인 시작 때 `zlbu_oauth` 쿠키(Path=/api/auth, SameSite=Lax, 15분)에 state 를 두고
+  콜백에서 대조한다. 틀리면 `?login=error&reason=…` 으로 허브에 돌려보낸다.
+- **CORS**: 허브(`zlbu.github.io`)가 `Authorization` 을 붙여 부르므로, OPTIONS 사전요청에도 허용 헤더를 내려야 한다
+  (`authHandler` 가 `handlePreflight` 를 거친다 — 빠지면 브라우저가 실제 요청을 막는다).
+- **같은 사람이 카카오·구글로 각각 로그인하면 다른 계정**이 된다(카카오는 이메일 동의를 받지 않아 연결 근거가 없다).
+  지금은 의도된 동작이고, 계정 연결이 필요해지면 `auth/links/<uid>.json` 으로 확장하면 된다.
+- 운영 콘솔: Google Cloud 프로젝트 `zlbu-hub`(OAuth 동의화면 「즐부 허브」, 프로덕션 게시) ·
+  Kakao Developers 앱 「즐부 허브」(1693270, 카카오 로그인 ON, 리다이렉트 URI `/api/auth/kakao/callback`,
+  닉네임 필수·프로필사진 선택, 국외이전 Vercel Inc.).
 
 ## 동작 메모
 
