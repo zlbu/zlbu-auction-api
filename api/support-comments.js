@@ -37,6 +37,7 @@ import { handlePreflight, sendJson } from "./_lib/http.js";
 import { loadOrder } from "./_lib/orders.js";
 import { verifyPay } from "./_lib/payclaim.js";
 import { challengeHandler } from "./_lib/challenge.js";
+import { authHandler } from "./_lib/auth.js";
 
 const STORE_VERSION = 1;
 const MAX_KEEP = 300;
@@ -212,6 +213,12 @@ export default async function handler(req, res) {
      (내용은 api/_lib/challenge.js) */
   if (new URL(req.url, "https://zlbu-auction-api.vercel.app").searchParams.get("api") === "challenge") {
     return challengeHandler(req, res);
+  }
+
+  /* 카카오·구글 간편 로그인 — rewrite(/api/auth/* → 여기?api=auth&p=…) 로 들어온다.
+     내용은 api/_lib/auth.js */
+  if (new URL(req.url, "https://zlbu-auction-api.vercel.app").searchParams.get("api") === "auth") {
+    return authHandler(req, res);
   }
 
   if (handlePreflight(req, res)) return;

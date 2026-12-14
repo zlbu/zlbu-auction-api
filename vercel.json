@@ -8,6 +8,15 @@
   },
   "rewrites": [
     { "source": "/api/probe", "destination": "/api/trades?probe=1" },
-    { "source": "/api/challenge", "destination": "/api/support-comments?api=challenge" }
+    { "source": "/api/challenge", "destination": "/api/support-comments?api=challenge" },
+    { "source": "/api/auth/google/callback", "destination": "/api/support-comments?api=auth&p=google-cb" },
+    { "source": "/api/auth/google", "destination": "/api/support-comments?api=auth&p=google" },
+    { "source": "/api/auth/kakao/callback", "destination": "/api/support-comments?api=auth&p=kakao-cb" },
+    { "source": "/api/auth/kakao", "destination": "/api/support-comments?api=auth&p=kakao" },
+    { "source": "/api/auth/me", "destination": "/api/support-comments?api=auth&p=me" },
+    { "source": "/api/auth/sync", "destination": "/api/support-comments?api=auth&p=sync" },
+    { "source": "/api/auth/logout", "destination": "/api/support-comments?api=auth&p=logout" },
+    { "source": "/api/auth/status", "destination": "/api/support-comments?api=auth&p=status" },
+    { "source": "/api/auth/stats", "destination": "/api/support-comments?api=auth&p=stats" }
   ]
 }
