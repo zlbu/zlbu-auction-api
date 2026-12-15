@@ -254,6 +254,8 @@ GET    /api/challenge?check=1&nickname=정기철   완주 점검 (네이버 카�
 GET    /api/challenge?admin=1&month=2026-12&kind=&q=   관리자 — 목록 (헤더 x-admin-token)
 PATCH  /api/challenge  { id, depositChecked?, chartChecked?, adminNote? }
 DELETE /api/challenge?id=ch...
+PUT    /api/challenge?hall=1  { hall:["행부",…], hallAlias?:[["행부","심미옥"],…] }
+                                관리자 — 명예의 전당 명단(bands 제외용) 갈아 끼우기
 ```
 
 - **완주 점검** (`?check=1&nickname=`): 네이버 카페 「즐기는 부자들」(clubid `31033974`)의
@@ -273,6 +275,9 @@ DELETE /api/challenge?id=ch...
 - 공개 조회는 이름·연락처·메모를 **절대** 돌려주지 않고 `{ total, continue, newRetry, pause, teatime, deposit, chart }` 수치만 준다.
 - 연락처는 숫자만 남겨 `010-0000-0000` 으로 맞춰 저장, 같은 IP 20초 쿨다운·시간당 12건 제한, 허니팟(`hp`).
 - 관리자 열쇠는 `SUPPORT_ADMIN_TOKEN`(없으면 `zlbu`) — `challenge.html?admin=zlbu` 와 짝.
+- **명예의 전당 명단**(`hall`·`hallAlias`): 공개 코드에 굽지 않고 비공개 Blob `challenge/tail-people.json`에만 둔다.
+  관리자 `PUT ?hall=1` 로 갈아 끼우며(보내지 않은 `hallAlias` 는 저장된 값 유지), 명단에 있는 이름은 꼬리물기 등급 칸에서 빠지고 「명예」 줄로 나간다.
+  공개 화면(`zlbu/zlbu` `index.html`)의 명단은 따로 고정 HTML이라 같이 맞춰야 한다.
 
 ### `/api/book-return` · `/api/book-download` — 전자책 결제 직후 PDF 내려받기
 

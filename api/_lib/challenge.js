@@ -36,6 +36,11 @@
  *   PUT    /api/challenge?people=1    (관리자)
  *     { people:[{ key, total?, join? }] }  → { ok:true, … }   (누적·참여여부 손수정, total/join 이 null 이면 자동으로)
  *
+ *   PUT    /api/challenge?hall=1      (관리자)
+ *     { hall:["행부",…], hallAlias?:[["행부","심미옥"],…] }  → { ok:true, hall:[…], hallAlias:[[…]] }
+ *     명예의 전당 명단 갈아 끼우기 — 공개 코드에 굽지 않고 비공개 Blob(challenge/tail-people.json)에만 둔다.
+ *     hallAlias 를 보내지 않으면 저장된 별칭은 그대로 둔다.
+ *
  *   GET    /api/challenge?admin=1&roster=1   (관리자)  ← 옛 장부 명단. 지금 화면은 쓰지 않는다.
  *     → { ok:true, roster:{ … } | null }   저장소: challenge/tail-roster.json.
  *     MYBOX 장부(xlsx)를 옮긴 명단으로, 2026-12-12 사용자 정정 뒤로는 꼬리물기에 쓰지 않는다.
@@ -1324,8 +1329,56 @@ export async function challengeHandler(req, res) {
     }
     const isAdmin = tokenOk(req, body);
     /* 명단·누적 손수정은 관리자만. 신청서 내용 수정은 본인이 editToken·연락처로 한다. */
-    if ((url.searchParams.get("people") || url.searchParams.get("roster")) && !isAdmin) {
+    if ((url.searchParams.get("people") || url.searchParams.get("roster") || url.searchParams.get("hall")) && !isAdmin) {
       return sendJson(req, res, 403, { ok: false, code: "ADMIN_ONLY", message: "관리자만 고칠 수 있습니다." });
+    }
+
+    /* 명예의 전당 명단 — 비공개 Blob(challenge/tail-people.json)의 hall·hallAlias 만 갈아 끼운다.
+       사람별 누적(people)은 건드리지 않고, 보내지 않은 hallAlias 는 저장된 값을 그대로 둔다. */
+    if (url.searchParams.get("hall")) {
+      const rows = Array.isArray(body.hall) ? body.hall : null;
+      if (!rows) {
+        return sendJson(req, res, 400, { ok: false, code: "HALL_REQUIRED", message: "명예의 전당 명단(hall)이 없습니다." });
+      }
+      if (rows.length > 100) {
+        return sendJson(req, res, 413, { ok: false, code: "HALL_TOO_MANY", message: "명단이 너무 깁니다." });
+      }
+      const hall = [];
+      for (const row of rows) {
+        const name = cleanText(row, MAX_NAME);
+        if (name && hall.indexOf(name) < 0) hall.push(name);
+      }
+      if (!hall.length) {
+        return sendJson(req, res, 400, { ok: false, code: "HALL_REQUIRED", message: "명예의 전당 명단(hall)이 비었습니다." });
+      }
+      let hallAlias = null;
+      if (Array.isArray(body.hallAlias)) {
+        if (body.hallAlias.length > 100) {
+          return sendJson(req, res, 413, { ok: false, code: "HALL_ALIAS_TOO_MANY", message: "별칭 묶음이 너무 많습니다." });
+        }
+        hallAlias = [];
+        for (const group of body.hallAlias) {
+          const list = [];
+          for (const row of (Array.isArray(group) ? group : [])) {
+            const name = cleanText(row, MAX_NAME);
+            if (name && list.indexOf(name) < 0) list.push(name);
+          }
+          if (list.length) hallAlias.push(list);
+        }
+      }
+      const saved = (await readPeopleStore()) || { v: 1, people: {} };
+      if (!saved.people || typeof saved.people !== "object") saved.people = {};
+      saved.v = saved.v || 1;
+      saved.hall = hall;
+      if (hallAlias) saved.hallAlias = hallAlias;
+      else if (!Array.isArray(saved.hallAlias)) saved.hallAlias = [];
+      try {
+        await writePeopleStore(saved);
+      } catch (err) {
+        console.error("[challenge] hall write failed:", err && err.name + ": " + err.message);
+        return sendJson(req, res, 502, { ok: false, code: "SAVE_FAILED", message: "명예의 전당 명단을 저장하지 못했습니다." });
+      }
+      return sendJson(req, res, 200, { ok: true, hall: saved.hall, hallAlias: saved.hallAlias });
     }
 
     /* 꼬리물기 누적 — 관리자가 누적·참여여부를 손으로 고친다. total·join 이 null/빈 값이면 자동으로 돌린다. */
