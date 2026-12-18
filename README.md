@@ -154,7 +154,7 @@ GET  /api/analyze?kind=gongmae&probe=1             → 키·목록·상세 점�
 | `KAKAO_CLIENT_ID` / `KAKAO_CLIENT_SECRET` | 카카오 로그인 O | Kakao Developers 앱 `즐부 허브`(1693270)의 REST API 키·클라이언트 시크릿(카카오 로그인용) |
 | `AUTH_SECRET` | 로그인 O | 세션 토큰 서명 열쇠(32바이트 이상 난수). 바꾸면 기존 로그인이 모두 풀린다 |
 | `ADMIN_TOKEN` | - | `/api/auth/stats`(회원 수) 열쇠 |
-| `HUB_URL` | - | 로그인 후 돌아갈 허브 주소(기본 `https://zlbu.github.io/zlbu/`) |
+| `HUB_URL` | - | 로그인 후 돌아갈 허브 주소(기본 `https://zlbu.kr/`) |
 
 Vercel 대시보드 → Project → Settings → Environment Variables 에서 설정합니다. 키를 바꾸면 재배포해야 반영됩니다.
 
@@ -214,7 +214,7 @@ Content-Type: application/json
 | `goodname` | - | 기본 `즐부 콘텐츠·도구 응원 패스` |
 | `method` | - | `card`·`kakaopay`·`naverpay`·`tosspay`·`phone`·`rbank`·`smilepay`·`payco` (빈 값이면 판매자 설정 전체) |
 | `email` | - | 영수증 받을 메일 |
-| `ret` | - | 결제 후 돌아갈 주소(`https://zlbu.github.io/zlbu/...` 만 허용) |
+| `ret` | - | 결제 후 돌아갈 주소(`https://zlbu.kr/...`·옛 `https://zlbu.github.io/zlbu/...` 만 허용) |
 
 응답: `{ ok:true, payurl, qrurl, mul_no, orderId, goodname, price, method }`
 실패: `{ ok:false, code, message }` — 페이앱이 준 사유를 `message` 에 담는다(예: `결제수단이 존재하지 않습니다`).
@@ -333,7 +333,7 @@ GET  /api/auth/stats    X-Admin-Token: <ADMIN_TOKEN>  → 회원 수·최근 로
   `auth/sync/<uid>.json`(동기화 문서). `uid = sha256(provider:제공자 회원번호)[:24]` — 이메일을 저장 키로 쓰지 않는다.
 - **CSRF**: 로그인 시작 때 `zlbu_oauth` 쿠키(Path=/api/auth, SameSite=Lax, 15분)에 state 를 두고
   콜백에서 대조한다. 틀리면 `?login=error&reason=…` 으로 허브에 돌려보낸다.
-- **CORS**: 허브(`zlbu.github.io`)가 `Authorization` 을 붙여 부르므로, OPTIONS 사전요청에도 허용 헤더를 내려야 한다
+- **CORS**: 허브(`zlbu.kr`, 옛 `zlbu.github.io`)가 `Authorization` 을 붙여 부르므로, OPTIONS 사전요청에도 허용 헤더를 내려야 한다
   (`authHandler` 가 `handlePreflight` 를 거친다 — 빠지면 브라우저가 실제 요청을 막는다).
 - **같은 사람이 카카오·구글로 각각 로그인하면 다른 계정**이 된다(카카오는 이메일 동의를 받지 않아 연결 근거가 없다).
   지금은 의도된 동작이고, 계정 연결이 필요해지면 `auth/links/<uid>.json` 으로 확장하면 된다.

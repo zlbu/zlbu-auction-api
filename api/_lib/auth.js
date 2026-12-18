@@ -23,7 +23,7 @@
  *    GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
  *    KAKAO_CLIENT_ID(REST API 키) / KAKAO_CLIENT_SECRET(선택)
  *    AUTH_SECRET (32바이트 이상 난수)
- *    HUB_URL(선택, 기본 https://zlbu.github.io/zlbu/)
+ *    HUB_URL(선택, 기본 https://zlbu.kr/)
  *    API_BASE(선택, 기본 https://zlbu-auction-api.vercel.app)
  */
 
@@ -31,7 +31,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { handlePreflight, sendJson } from "./http.js";
 
 const DEFAULT_API_BASE = "https://zlbu-auction-api.vercel.app";
-const DEFAULT_HUB_URL = "https://zlbu.github.io/zlbu/";
+const DEFAULT_HUB_URL = "https://zlbu.kr/";
 const COOKIE = "zlbu_oauth";
 const SESSION_DAYS = 30;
 const SYNC_MAX_BYTES = 512 * 1024;
@@ -549,7 +549,7 @@ export async function authHandler(req, res) {
   const route = param(req, "p") || "status";
 
   if (req.method === "OPTIONS") {
-    /* CORS 사전요청 — 허브(zlbu.github.io)가 Authorization 헤더를 붙여 부르므로
+    /* CORS 사전요청 — 허브(zlbu.kr)가 Authorization 헤더를 붙여 부르므로
        여기서 허용 헤더까지 내려야 실제 GET/POST 가 통과한다. */
     if (handlePreflight(req, res)) return;
     res.statusCode = 204;

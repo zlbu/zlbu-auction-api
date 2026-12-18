@@ -1,6 +1,8 @@
 /* 즐부 물건분석 API — 공통 HTTP 유틸 (CORS · JSON 응답 · 외부 호출) */
 
 export const ALLOWED_ORIGINS = [
+  "https://zlbu.kr",
+  "https://www.zlbu.kr",
   "https://zlbu.github.io",
   "https://zlbu.vercel.app",
   "http://localhost:3000",
@@ -11,6 +13,7 @@ export function applyCors(req, res) {
   const origin = req.headers.origin || "";
   const allow =
     ALLOWED_ORIGINS.includes(origin) ||
+    /^https:\/\/(?:www\.)?zlbu\.kr$/i.test(origin) ||
     /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
     /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
     /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin);

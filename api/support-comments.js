@@ -199,6 +199,9 @@ function originOk(req) {
   const origin = String(req.headers.origin || "");
   return (
     !origin ||
+    origin === "https://zlbu.kr" ||
+    origin === "https://www.zlbu.kr" ||
+    /^https:\/\/(?:www\.)?zlbu\.kr$/i.test(origin) ||
     origin === "https://zlbu.github.io" ||
     /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
     /^https:\/\/appassets\.androidplatform\.net$/i.test(origin) ||

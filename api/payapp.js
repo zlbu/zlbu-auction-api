@@ -3,7 +3,7 @@
  *   POST /api/payapp
  *   { goodname?: "즐부 콘텐츠·도구 응원 패스", price: 10000, phone: "01012345678",
  *     email?: "a@b.c", method?: "card" | "naverpay" | "kakaopay" | ..., memo?: "...",
- *     ret?: "https://zlbu.github.io/zlbu/support.html?paid=1" }
+ *     ret?: "https://zlbu.kr/support.html?paid=1" }
  *
  *   전자책(items)은 금액을 서버가 계산하고, 결제 뒤 바로 PDF 를 받을 수 있도록
  *   서명된 returnurl(/api/book-return)을 붙여 결제창을 만든다.
@@ -36,7 +36,7 @@ import { loadOrder, saveOrder } from "./_lib/orders.js";
 
 const PAYAPP_ENDPOINT = "https://api.payapp.kr/oapi/v2";
 const FEEDBACK_URL = "https://zlbu-auction-api.vercel.app/api/payapp-feedback";
-const DEFAULT_RETURN = "https://zlbu.github.io/zlbu/support.html?paid=1";
+const DEFAULT_RETURN = "https://zlbu.kr/support.html?paid=1";
 const DEFAULT_GOODNAME = "즐부 콘텐츠·도구 응원 패스";
 
 const MIN_PRICE = 1000;      // 페이앱 최소 결제금액(원)
@@ -193,6 +193,9 @@ export default async function handler(req, res) {
   const origin = String(req.headers.origin || "");
   const originOk =
     !origin ||
+    origin === "https://zlbu.kr" ||
+    origin === "https://www.zlbu.kr" ||
+    /^https:\/\/(?:www\.)?zlbu\.kr$/i.test(origin) ||
     origin === "https://zlbu.github.io" ||
     /^https:\/\/zlbu[a-z0-9-]*\.github\.io$/i.test(origin) ||
     /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
@@ -309,7 +312,7 @@ export default async function handler(req, res) {
   } else {
     const ret = String(body.ret || "").trim();
     /* 즐부 허브와 Healu Sleep 후원 페이지에서만 돌아오게 한다. */
-    if (ret && /^https:\/\/zlbu\.github\.io\/(?:zlbu|healu-sleep)\/[\w\-./?=&%]*$/.test(ret)) returnurl = ret;
+    if (ret && (/^https:\/\/(?:www\.)?zlbu\.kr\/[\w\-./?=&%]*$/.test(ret) || /^https:\/\/zlbu\.github\.io\/(?:zlbu|healu-sleep)\/[\w\-./?=&%]*$/.test(ret))) returnurl = ret;
     /* 응원 결제는 금액을 돌아올 주소에 서버가 서명해 붙인다 — 모바일에서 카드사 앱으로
        나갔다가 새 창/새 탭으로 돌아오면 localStorage 초안이 없어 금액이 사라지던 문제.
        주소에 남은 값은 어느 탭에서 열려도 살아 있고, 서명이 맞아야 배지가 붙는다. */

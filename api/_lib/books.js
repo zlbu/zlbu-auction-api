@@ -9,7 +9,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 
-export const SITE = "https://zlbu.github.io/zlbu";
+export const SITE = "https://zlbu.kr";
 export const API_BASE = "https://zlbu-auction-api.vercel.app";
 export const TOKEN_DAYS = 30;
 
